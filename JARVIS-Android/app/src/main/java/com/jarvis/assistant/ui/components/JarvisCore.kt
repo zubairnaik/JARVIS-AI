@@ -1,5 +1,6 @@
 package com.jarvis.assistant.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -32,7 +33,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 enum class CoreState {
-    IDLE, LISTENING, THINKING, SPEAKING
+    IDLE, LISTENING, THINKING, SPEAKING, CONFIRMING, ERROR
 }
 
 @Composable
@@ -44,15 +45,30 @@ fun JarvisCore(
 ) {
     val transition = rememberInfiniteTransition(label = "jarvis_core")
 
+    val primaryColor by animateColorAsState(
+        targetValue = when (coreState) {
+            CoreState.IDLE -> JarvisColors.HoloCyan
+            CoreState.LISTENING -> Color(0xFF00D4FF)
+            CoreState.THINKING -> JarvisColors.VioletPulse
+            CoreState.SPEAKING -> JarvisColors.EmeraldGlow
+            CoreState.CONFIRMING -> JarvisColors.AmberWarn
+            CoreState.ERROR -> JarvisColors.AlertCoral
+        },
+        animationSpec = tween(260),
+        label = "core_primary"
+    )
+
     val outerRotation by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = when (coreState) {
-                    CoreState.THINKING -> 2600
-                    CoreState.LISTENING -> 4200
-                    CoreState.SPEAKING -> 5000
+                    CoreState.THINKING -> 2400
+                    CoreState.LISTENING -> 3800
+                    CoreState.SPEAKING -> 4600
+                    CoreState.CONFIRMING -> 6500
+                    CoreState.ERROR -> 9000
                     CoreState.IDLE -> 14000
                 },
                 easing = LinearEasing
@@ -67,9 +83,11 @@ fun JarvisCore(
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = when (coreState) {
-                    CoreState.THINKING -> 1800
-                    CoreState.LISTENING -> 3200
-                    CoreState.SPEAKING -> 3800
+                    CoreState.THINKING -> 1700
+                    CoreState.LISTENING -> 2900
+                    CoreState.SPEAKING -> 3400
+                    CoreState.CONFIRMING -> 5200
+                    CoreState.ERROR -> 8000
                     CoreState.IDLE -> 10000
                 },
                 easing = LinearEasing
@@ -82,20 +100,31 @@ fun JarvisCore(
         initialValue = 0.92f,
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1300),
+            animation = tween(if (coreState == CoreState.LISTENING) 700 else 1300),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
     )
 
+    val waveRipple by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = LinearEasing)
+        ),
+        label = "wave_ripple"
+    )
+
     val reactiveBoost by animateFloatAsState(
         targetValue = when (coreState) {
-            CoreState.LISTENING -> 1f + audioLevel * 0.25f
+            CoreState.LISTENING -> 1.04f + audioLevel * 0.28f
             CoreState.SPEAKING -> 1.12f
-            CoreState.THINKING -> 1.06f
+            CoreState.THINKING -> 1.07f
+            CoreState.CONFIRMING -> 1.05f
+            CoreState.ERROR -> 1.03f
             CoreState.IDLE -> 1f
         },
-        animationSpec = tween(140),
+        animationSpec = tween(120),
         label = "reactive_boost"
     )
 
@@ -105,22 +134,33 @@ fun JarvisCore(
     ) {
         Canvas(modifier = Modifier.size(size)) {
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val baseRadius = (this.size.minDimension / 2f) * 0.88f
+            val baseRadius = (this.size.minDimension / 2f) * 0.85f
 
             // Radial holographic glow
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        JarvisColors.HoloCyan.copy(alpha = 0.28f),
-                        JarvisColors.CoreBlue.copy(alpha = 0.08f),
+                        primaryColor.copy(alpha = 0.34f),
+                        JarvisColors.CoreBlue.copy(alpha = 0.10f),
                         Color.Transparent
                     ),
                     center = center,
-                    radius = baseRadius * 1.15f * reactiveBoost
+                    radius = baseRadius * 1.18f * reactiveBoost
                 ),
                 center = center,
-                radius = baseRadius * 1.15f * reactiveBoost
+                radius = baseRadius * 1.18f * reactiveBoost
             )
+
+            // Animated voice ripple ring while listening or speaking
+            if (coreState == CoreState.LISTENING || coreState == CoreState.SPEAKING) {
+                val rippleRadius = baseRadius * (0.72f + waveRipple * 0.42f)
+                drawCircle(
+                    color = primaryColor.copy(alpha = (1f - waveRipple) * 0.48f),
+                    radius = rippleRadius,
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
 
             // Outer segmented arc ring
             rotate(degrees = outerRotation, pivot = center) {
@@ -131,7 +171,7 @@ fun JarvisCore(
 
                 for (i in 0 until 4) {
                     drawArc(
-                        color = JarvisColors.HoloCyan.copy(alpha = 0.85f),
+                        color = primaryColor.copy(alpha = 0.88f),
                         startAngle = i * 90f + 12f,
                         sweepAngle = 54f,
                         useCenter = false,
@@ -142,20 +182,24 @@ fun JarvisCore(
                 }
             }
 
-            // Calibration tick marks
-            val tickRadius = baseRadius * 0.83f
+            // Audio-reactive calibration tick marks
+            val tickRadius = baseRadius * 0.82f
             for (angle in 0 until 360 step 15) {
                 val rad = Math.toRadians(angle.toDouble())
-                val inner = if (angle % 45 == 0) tickRadius - 8.dp.toPx() else tickRadius - 4.dp.toPx()
+                val audioKick = if (coreState == CoreState.LISTENING) {
+                    ((angle % 45) / 45f) * audioLevel * 10.dp.toPx()
+                } else 0f
+                val inner = (if (angle % 45 == 0) tickRadius - 8.dp.toPx() else tickRadius - 4.dp.toPx()) - audioKick * 0.4f
+                val outer = tickRadius + audioKick * 0.6f
                 drawLine(
-                    color = JarvisColors.ArcGlow.copy(alpha = if (angle % 45 == 0) 0.7f else 0.25f),
+                    color = primaryColor.copy(alpha = if (angle % 45 == 0) 0.78f else 0.28f),
                     start = Offset(
                         center.x + (inner * cos(rad)).toFloat(),
                         center.y + (inner * sin(rad)).toFloat()
                     ),
                     end = Offset(
-                        center.x + (tickRadius * cos(rad)).toFloat(),
-                        center.y + (tickRadius * sin(rad)).toFloat()
+                        center.x + (outer * cos(rad)).toFloat(),
+                        center.y + (outer * sin(rad)).toFloat()
                     ),
                     strokeWidth = if (angle % 45 == 0) 2.dp.toPx() else 1.dp.toPx()
                 )
@@ -163,14 +207,14 @@ fun JarvisCore(
 
             // Counter-rotating inner ring
             rotate(degrees = innerRotation, pivot = center) {
-                val r = baseRadius * 0.64f
+                val r = baseRadius * 0.63f
                 val arcRect = Size(r * 2, r * 2)
                 val topLeft = Offset(center.x - r, center.y - r)
                 val stroke = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
 
                 for (i in 0 until 3) {
                     drawArc(
-                        color = JarvisColors.CoreBlue.copy(alpha = 0.95f),
+                        color = primaryColor.copy(alpha = 0.72f),
                         startAngle = i * 120f + 18f,
                         sweepAngle = 72f,
                         useCenter = false,
@@ -181,15 +225,22 @@ fun JarvisCore(
                 }
             }
 
-            // Pulsing central reactor ring
-            val coreRadius = baseRadius * 0.38f * pulse * reactiveBoost
+            // Pulsing central reactor core
+            val coreRadius = baseRadius * 0.37f * pulse * reactiveBoost
             drawCircle(
-                color = JarvisColors.DarkNavy,
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primaryColor.copy(alpha = 0.28f),
+                        JarvisColors.DarkNavy
+                    ),
+                    center = center,
+                    radius = coreRadius
+                ),
                 radius = coreRadius,
                 center = center
             )
             drawCircle(
-                color = JarvisColors.HoloCyan.copy(alpha = 0.85f),
+                color = primaryColor.copy(alpha = 0.90f),
                 radius = coreRadius,
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
@@ -200,14 +251,16 @@ fun JarvisCore(
             text = when (coreState) {
                 CoreState.IDLE -> "JARVIS"
                 CoreState.LISTENING -> "LISTEN"
-                CoreState.THINKING -> "SYNC"
+                CoreState.THINKING -> "THINK"
                 CoreState.SPEAKING -> "VOICE"
+                CoreState.CONFIRMING -> "CONFIRM"
+                CoreState.ERROR -> "ALERT"
             },
             color = JarvisColors.TextPrimary,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 2.sp
+            letterSpacing = 1.8.sp
         )
     }
 }
