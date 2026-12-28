@@ -6,16 +6,20 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvis.assistant.JarvisApplication
+import com.jarvis.assistant.ai.ApiConnectionTester
 import com.jarvis.assistant.automation.JarvisAccessibilityService
 import com.jarvis.assistant.data.ChatMessage
 import com.jarvis.assistant.data.JarvisSettings
 import com.jarvis.assistant.data.MessageRole
 import com.jarvis.assistant.data.model.ActionExecutionRecord
 import com.jarvis.assistant.data.model.ActionStatus
+import com.jarvis.assistant.data.model.AiProvider
+import com.jarvis.assistant.data.model.CommandHistoryEntry
 import com.jarvis.assistant.data.model.ConfirmationType
-import com.jarvis.assistant.data.model.GroundingSource
+import com.jarvis.assistant.data.model.ConnectionState
 import com.jarvis.assistant.data.model.MemoryItem
 import com.jarvis.assistant.data.model.PendingConfirmation
+import com.jarvis.assistant.data.model.ProviderStatus
 import com.jarvis.assistant.data.model.ReminderItem
 import com.jarvis.assistant.data.model.SpotifyPlaybackState
 import com.jarvis.assistant.data.model.SpotifyPlaylist
@@ -57,6 +61,7 @@ data class JarvisUiState(
     val tasks: List<TaskItem> = emptyList(),
     val reminders: List<ReminderItem> = emptyList(),
     val memories: List<MemoryItem> = emptyList(),
+    val commandHistory: List<CommandHistoryEntry> = emptyList(),
     val pendingConfirmations: List<PendingConfirmation> = emptyList(),
     val weather: WeatherSnapshot? = null,
     val isLoadingWeather: Boolean = false,
@@ -67,12 +72,35 @@ data class JarvisUiState(
     val wakeWordRunning: Boolean = false,
     val wakeWordStatus: String = "Stopped",
     val accessibilityConnected: Boolean = false,
+    val batteryUnrestricted: Boolean = false,
+    val activeProvider: AiProvider = AiProvider.GEMINI,
+    val geminiModel: String = AiProvider.GEMINI.defaultModel,
+    val openAiModel: String = AiProvider.OPENAI.defaultModel,
+    val geminiModels: List<String> = ApiConnectionTester.fallbackModels(AiProvider.GEMINI),
+    val openAiModels: List<String> = ApiConnectionTester.fallbackModels(AiProvider.OPENAI),
+    val geminiStatus: ProviderStatus = ProviderStatus(),
+    val openAiStatus: ProviderStatus = ProviderStatus(),
+    val geminiMaskedKey: String = "",
+    val openAiMaskedKey: String = "",
     val hasCustomGeminiKey: Boolean = false,
     val usingBuildConfigGeminiKey: Boolean = false,
+    val hasOpenAiKey: Boolean = false,
     val flashlightOn: Boolean = false
 ) {
     val activeConfirmation: PendingConfirmation?
         get() = pendingConfirmations.firstOrNull()
+
+    val activeModelName: String
+        get() = if (activeProvider == AiProvider.GEMINI) geminiModel else openAiModel
+
+    val activeProviderStatus: ProviderStatus
+        get() = if (activeProvider == AiProvider.GEMINI) geminiStatus else openAiStatus
+
+    val hasActiveProviderKey: Boolean
+        get() = when (activeProvider) {
+            AiProvider.GEMINI -> hasCustomGeminiKey || usingBuildConfigGeminiKey
+            AiProvider.OPENAI -> hasOpenAiKey
+        }
 
     val coreState: CoreState
         get() = when {
@@ -92,6 +120,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val localStore = app.localStore
     private val credentialStore = app.credentialStore
     private val geminiRepository = app.geminiRepository
+    private val openAiRepository = app.openAiRepository
+    private val apiConnectionTester = app.apiConnectionTester
     private val toolExecutor = app.toolExecutor
     private val spotifyAuth = app.spotifyAuthManager
     private val spotifyRepo = app.spotifyRepository
@@ -100,13 +130,29 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val weatherRepo = app.weatherRepository
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
-    private val _transient = MutableStateFlow(JarvisUiState())
+    private val _transient = MutableStateFlow(
+        JarvisUiState(
+            activeProvider = credentialStore.getActiveProvider(),
+            geminiModel = credentialStore.getGeminiModel(),
+            openAiModel = credentialStore.getOpenAiModel(),
+            geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
+            openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
+            hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
+            usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
+            hasOpenAiKey = credentialStore.hasOpenAiKey()
+        )
+    )
+
+    private var awaitAutoRelistenAfterSpeech = false
 
     private val dataFlow = combine(
         localStore.tasksFlow,
         localStore.remindersFlow,
-        localStore.memoriesFlow
-    ) { tasks, reminders, memories -> Triple(tasks, reminders, memories) }
+        localStore.memoriesFlow,
+        localStore.commandHistoryFlow
+    ) { tasks, reminders, memories, cmdHistory ->
+        DataBundle(tasks, reminders, memories, cmdHistory)
+    }
 
     private val serviceStatusFlow = combine(
         spotifyAuth.authStatus,
@@ -123,25 +169,40 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         settingsStore.settingsFlow,
         dataFlow,
         serviceStatusFlow
-    ) { messages, transient, settings, (tasks, reminders, memories), services ->
+    ) { messages, transient, settings, data, services ->
         transient.copy(
             messages = messages,
             settings = settings,
-            tasks = tasks,
-            reminders = reminders,
-            memories = memories,
+            tasks = data.tasks,
+            reminders = data.reminders,
+            memories = data.memories,
+            commandHistory = data.commandHistory,
             spotifyAuth = services.spotify,
             wakeWordRunning = services.wakeRunning,
             wakeWordStatus = services.wakeStatus,
             accessibilityConnected = services.accessibilityConnected ||
                 JarvisAccessibilityService.isEnabledInSettings(app),
+            batteryUnrestricted = runCatching { phoneController.isIgnoringBatteryOptimizations() }.getOrDefault(false),
+            activeProvider = credentialStore.getActiveProvider(),
+            geminiModel = credentialStore.getGeminiModel(),
+            openAiModel = credentialStore.getOpenAiModel(),
+            geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
+            openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
             hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
-            usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey()
+            usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
+            hasOpenAiKey = credentialStore.hasOpenAiKey()
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = JarvisUiState()
+        initialValue = _transient.value
+    )
+
+    private data class DataBundle(
+        val tasks: List<TaskItem>,
+        val reminders: List<ReminderItem>,
+        val memories: List<MemoryItem>,
+        val commandHistory: List<CommandHistoryEntry>
     )
 
     private data class ServiceStatuses(
@@ -151,7 +212,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val accessibilityConnected: Boolean
     )
 
-    private val voiceManager = VoiceManager(
+    private val voiceManager: VoiceManager = VoiceManager(
         context = application,
         onListeningChanged = { listening ->
             _transient.update { it.copy(isListening = listening) }
@@ -172,6 +233,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             sendMessage(finalText)
         },
         onSpeechError = { err ->
+            awaitAutoRelistenAfterSpeech = false
             _transient.update { it.copy(errorMessage = err) }
             WakeWordService.resume(app)
         },
@@ -179,16 +241,36 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             _transient.update { it.copy(isSpeaking = speaking) }
             if (speaking) {
                 WakeWordService.pause(app)
-            } else if (!_transient.value.isListening) {
-                WakeWordService.resume(app)
+            } else {
+                if (awaitAutoRelistenAfterSpeech &&
+                    uiState.value.settings.handsFreeAutoRelisten &&
+                    _transient.value.activeConfirmation == null &&
+                    !_transient.value.isListening
+                ) {
+                    awaitAutoRelistenAfterSpeech = false
+                    viewModelScope.launch {
+                        delay(450)
+                        if (!_transient.value.isSpeaking && !_transient.value.isThinking &&
+                            _transient.value.activeConfirmation == null
+                        ) {
+                            startListeningNow()
+                        }
+                    }
+                } else if (!_transient.value.isListening) {
+                    WakeWordService.resume(app)
+                }
             }
         }
     )
 
+    private fun startListeningNow() {
+        voiceManager.startListening(uiState.value.settings.recognitionLocale)
+    }
+
     init {
         viewModelScope.launch {
             val saved = settingsStore.chatHistoryFlow.first()
-            if (saved.isNotEmpty()) {
+            if (_messages.value.isEmpty() && saved.isNotEmpty()) {
                 _messages.value = saved
             }
         }
@@ -233,6 +315,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleListening() {
         if (_transient.value.isListening) {
+            awaitAutoRelistenAfterSpeech = false
             voiceManager.stopListening()
         } else {
             val locale = uiState.value.settings.recognitionLocale
@@ -241,6 +324,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopSpeaking() {
+        awaitAutoRelistenAfterSpeech = false
         voiceManager.stopSpeaking()
     }
 
@@ -261,6 +345,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (prompt.isEmpty() || _transient.value.isThinking) return
 
         voiceManager.stopSpeaking()
+        val provider = credentialStore.getActiveProvider()
 
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -293,33 +378,61 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val buffer = StringBuilder()
 
             try {
-                val result = geminiRepository.runAgentTurn(
-                    history = historySnapshot,
-                    userPreferredName = currentSettings.userPreferredName,
-                    memories = currentMemories,
-                    defaultCity = currentSettings.defaultCity,
-                    onTextChunk = { chunk ->
-                        if (currentSettings.typingAnimationEnabled) {
-                            for (ch in chunk) {
-                                buffer.append(ch)
-                                updateAssistantMessage(assistantId) { it.copy(text = buffer.toString()) }
-                                delay(6)
-                            }
-                        } else {
-                            buffer.append(chunk)
+                val onChunk: suspend (String) -> Unit = { chunk ->
+                    if (currentSettings.typingAnimationEnabled) {
+                        for (ch in chunk) {
+                            buffer.append(ch)
                             updateAssistantMessage(assistantId) { it.copy(text = buffer.toString()) }
+                            delay(5)
                         }
-                    },
-                    onActionRecord = { record ->
-                        updateAssistantMessage(assistantId) { it.copy(actions = it.actions + record) }
-                    },
-                    onPendingConfirmation = { confirmation ->
-                        _transient.update { it.copy(pendingConfirmations = it.pendingConfirmations + confirmation) }
-                    },
-                    onSources = { sources ->
-                        updateAssistantMessage(assistantId) { it.copy(sources = sources) }
+                    } else {
+                        buffer.append(chunk)
+                        updateAssistantMessage(assistantId) { it.copy(text = buffer.toString()) }
                     }
-                )
+                }
+                val onAction: suspend (ActionExecutionRecord) -> Unit = { record ->
+                    updateAssistantMessage(assistantId) { it.copy(actions = it.actions + record) }
+                    localStore.recordCommandHistory(
+                        CommandHistoryEntry(
+                            id = record.id,
+                            timestampMillis = record.timestampMillis,
+                            prompt = prompt,
+                            provider = provider,
+                            toolName = record.toolName,
+                            label = record.label,
+                            status = record.status,
+                            summary = record.summary
+                        )
+                    )
+                }
+                val onConfirm: suspend (PendingConfirmation) -> Unit = { confirmation ->
+                    _transient.update { it.copy(pendingConfirmations = it.pendingConfirmations + confirmation) }
+                }
+
+                val result = when (provider) {
+                    AiProvider.GEMINI -> geminiRepository.runAgentTurn(
+                        history = historySnapshot,
+                        userPreferredName = currentSettings.userPreferredName,
+                        memories = currentMemories,
+                        defaultCity = currentSettings.defaultCity,
+                        onTextChunk = onChunk,
+                        onActionRecord = onAction,
+                        onPendingConfirmation = onConfirm,
+                        onSources = { sources ->
+                            updateAssistantMessage(assistantId) { it.copy(sources = sources) }
+                        }
+                    )
+                    AiProvider.OPENAI -> openAiRepository.runAgentTurn(
+                        history = historySnapshot,
+                        userPreferredName = currentSettings.userPreferredName,
+                        memories = currentMemories,
+                        defaultCity = currentSettings.defaultCity,
+                        onTextChunk = onChunk,
+                        onActionRecord = onAction,
+                        onPendingConfirmation = onConfirm,
+                        onSources = { }
+                    )
+                }
 
                 val finalReply = result.finalText.ifBlank {
                     when {
@@ -339,6 +452,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 settingsStore.saveHistory(_messages.value)
 
                 if (currentSettings.voiceRepliesEnabled && currentSettings.autoSpeakResponses) {
+                    awaitAutoRelistenAfterSpeech =
+                        currentSettings.handsFreeAutoRelisten && result.pendingConfirmations.isEmpty()
                     voiceManager.speak(
                         text = finalReply,
                         rate = currentSettings.speechRate,
@@ -347,9 +462,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             } catch (e: Exception) {
+                awaitAutoRelistenAfterSpeech = false
                 _messages.update { list -> list.filterNot { it.id == assistantId && it.text.isBlank() && it.actions.isEmpty() } }
                 _transient.update {
-                    it.copy(errorMessage = e.message ?: "Unable to reach JARVIS core.")
+                    it.copy(errorMessage = e.message ?: "Unable to reach ${provider.displayName}.")
                 }
             } finally {
                 _transient.update {
@@ -359,16 +475,115 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // --- API Key Manager ---
+    fun selectAiProvider(provider: AiProvider) {
+        credentialStore.setActiveProvider(provider)
+        _transient.update { it.copy(activeProvider = provider, statusBanner = "Switched AI provider to ${provider.displayName}.") }
+    }
+
+    fun saveApiKey(provider: AiProvider, rawKey: String) {
+        when (provider) {
+            AiProvider.GEMINI -> credentialStore.setCustomGeminiApiKey(rawKey)
+            AiProvider.OPENAI -> credentialStore.setOpenAiApiKey(rawKey)
+        }
+        _transient.update {
+            it.copy(
+                geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
+                openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
+                hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
+                usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
+                hasOpenAiKey = credentialStore.hasOpenAiKey(),
+                geminiStatus = if (provider == AiProvider.GEMINI) ProviderStatus(ConnectionState.NOT_TESTED, "Key updated — tap Test to verify.") else it.geminiStatus,
+                openAiStatus = if (provider == AiProvider.OPENAI) ProviderStatus(ConnectionState.NOT_TESTED, "Key updated — tap Test to verify.") else it.openAiStatus,
+                statusBanner = "${provider.displayName} API key encrypted and saved."
+            )
+        }
+    }
+
+    fun deleteApiKey(provider: AiProvider) {
+        when (provider) {
+            AiProvider.GEMINI -> credentialStore.clearCustomGeminiApiKey()
+            AiProvider.OPENAI -> credentialStore.clearOpenAiApiKey()
+        }
+        _transient.update {
+            it.copy(
+                geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
+                openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
+                hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
+                usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
+                hasOpenAiKey = credentialStore.hasOpenAiKey(),
+                geminiStatus = if (provider == AiProvider.GEMINI) ProviderStatus(ConnectionState.NOT_TESTED, "Custom key deleted.") else it.geminiStatus,
+                openAiStatus = if (provider == AiProvider.OPENAI) ProviderStatus(ConnectionState.NOT_TESTED, "Key deleted.") else it.openAiStatus,
+                statusBanner = "${provider.displayName} API key removed."
+            )
+        }
+    }
+
+    fun testApiConnection(provider: AiProvider) {
+        val key = when (provider) {
+            AiProvider.GEMINI -> credentialStore.getGeminiApiKey()
+            AiProvider.OPENAI -> credentialStore.getOpenAiApiKey()
+        }
+        _transient.update {
+            if (provider == AiProvider.GEMINI) {
+                it.copy(geminiStatus = ProviderStatus(ConnectionState.TESTING, "Testing Gemini API connection..."))
+            } else {
+                it.copy(openAiStatus = ProviderStatus(ConnectionState.TESTING, "Testing OpenAI API connection..."))
+            }
+        }
+        viewModelScope.launch {
+            val result = apiConnectionTester.testProvider(provider, key)
+            _transient.update {
+                if (provider == AiProvider.GEMINI) {
+                    it.copy(
+                        geminiStatus = result.status,
+                        geminiModels = result.availableModels
+                    )
+                } else {
+                    it.copy(
+                        openAiStatus = result.status,
+                        openAiModels = result.availableModels
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectModel(provider: AiProvider, modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isBlank()) return
+        when (provider) {
+            AiProvider.GEMINI -> credentialStore.setGeminiModel(clean)
+            AiProvider.OPENAI -> credentialStore.setOpenAiModel(clean)
+        }
+        _transient.update {
+            it.copy(
+                geminiModel = credentialStore.getGeminiModel(),
+                openAiModel = credentialStore.getOpenAiModel(),
+                statusBanner = "${provider.displayName} model set to $clean."
+            )
+        }
+    }
+
+    fun clearCommandHistory() {
+        viewModelScope.launch {
+            localStore.clearCommandHistory()
+            showBanner("Command execution history cleared.")
+        }
+    }
+
     fun confirmPendingAction(editedMessage: String?) {
         val current = _transient.value.activeConfirmation ?: return
         _transient.update { it.copy(pendingConfirmations = it.pendingConfirmations.drop(1)) }
 
         viewModelScope.launch {
             val autoSend = uiState.value.settings.whatsAppAutoSendWithAccessibility
+            val allowDirectCall = uiState.value.settings.directCallWithPermission
             val outcome = toolExecutor.executeConfirmedAction(
                 confirmation = current,
                 editedMessage = editedMessage,
-                attemptWhatsAppAutoSend = autoSend
+                attemptWhatsAppAutoSend = autoSend,
+                allowDirectCall = allowDirectCall
             )
             val record = ActionExecutionRecord(
                 id = UUID.randomUUID().toString(),
@@ -376,6 +591,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 label = outcome.label,
                 status = outcome.status,
                 summary = outcome.message
+            )
+            localStore.recordCommandHistory(
+                CommandHistoryEntry(
+                    id = record.id,
+                    timestampMillis = record.timestampMillis,
+                    prompt = "Confirmed: ${current.title}",
+                    provider = credentialStore.getActiveProvider(),
+                    toolName = record.toolName,
+                    label = record.label,
+                    status = record.status,
+                    summary = record.summary
+                )
             )
             appendSystemActionMessage(outcome.message, listOf(record))
             if (uiState.value.settings.voiceRepliesEnabled && uiState.value.settings.autoSpeakResponses) {
@@ -547,6 +774,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun playInSpotifyApp(query: String) {
+        val res = phoneController.playInSpotifyApp(query)
+        if (res.status == ActionStatus.SUCCEEDED || res.status == ActionStatus.OPENED_APP_AWAITING_USER) {
+            showBanner(res.message)
+        } else {
+            _transient.update { it.copy(errorMessage = res.message) }
+        }
+    }
+
+    fun sendMediaCommand(command: String) {
+        val res = phoneController.sendMediaKeyCommand(command)
+        if (res.status == ActionStatus.SUCCEEDED) showBanner(res.message)
+        else _transient.update { it.copy(errorMessage = res.message) }
+    }
+
     fun spotifyControl(command: String, trackUri: String? = null) {
         viewModelScope.launch {
             val res = spotifyRepo.controlPlayback(command, trackUri)
@@ -613,16 +855,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         phoneController.openAccessibilitySettings()
     }
 
-    // --- Credentials & Wake Word ---
-    fun saveGeminiApiKey(key: String) {
-        if (key.isBlank()) {
-            credentialStore.clearCustomGeminiApiKey()
-            showBanner("Cleared custom Gemini API key.")
-        } else {
-            credentialStore.setCustomGeminiApiKey(key)
-            showBanner("Gemini API key saved securely (Keystore encrypted).")
-        }
-        _transient.update { it.copy() }
+    fun openBatteryOptimizationSettings() {
+        phoneController.openBatteryOptimizationSettings()
     }
 
     fun saveSpotifyClientId(clientId: String) {
@@ -658,6 +892,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearConversation() {
+        awaitAutoRelistenAfterSpeech = false
         voiceManager.stopSpeaking()
         _messages.value = emptyList()
         viewModelScope.launch {

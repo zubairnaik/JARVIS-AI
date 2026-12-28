@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Strongly typed OpenAPI function declarations for Gemini 3 tool calling.
+ * Strongly typed OpenAPI function declarations shared by Gemini 3 and OpenAI tool calling.
  * Every parameter declares an explicit primitive/array schema (never unconstrained object).
  */
 object ToolDeclarations {
@@ -52,9 +52,18 @@ object ToolDeclarations {
         ))
         put(func(
             name = "set_brightness",
-            description = "Set device screen brightness (5-100%). Requires Modify System Settings permission.",
-            properties = mapOf("percent" to intProp("Brightness percentage between 5 and 100.")),
-            required = listOf("percent")
+            description = "Increase, decrease, or set device screen brightness (5-100%). Requires Modify System Settings permission.",
+            properties = mapOf(
+                "action" to enumProp("Relative change or absolute set.", listOf("up", "down", "set")),
+                "percent" to intProp("Brightness percentage between 5 and 100 when action is 'set' (or step size for up/down, default 20).")
+            ),
+            required = listOf("action")
+        ))
+        put(func(
+            name = "toggle_bluetooth",
+            description = "Check real Bluetooth adapter state and open Android Bluetooth settings so the user can toggle Bluetooth (Android 13+ blocks silent third-party toggling).",
+            properties = mapOf("enabled" to boolProp("True if user wants Bluetooth ON, false for OFF.")),
+            required = listOf("enabled")
         ))
         put(func(
             name = "open_settings_panel",
@@ -63,6 +72,23 @@ object ToolDeclarations {
                 "panel" to stringProp("Settings panel name such as wifi, bluetooth, volume, display, battery, airplane, dnd, accessibility.")
             ),
             required = listOf("panel")
+        ))
+        put(func(
+            name = "call_contact",
+            description = "Look up a contact or phone number and safely open Android Dialer (or ask confirmation before placing a direct call).",
+            properties = mapOf(
+                "recipient_name" to stringProp("Contact display name to call, e.g. Ali."),
+                "phone_number" to stringProp("Direct phone number if user provided digits.")
+            ),
+            required = emptyList()
+        ))
+        put(func(
+            name = "media_control",
+            description = "Send Android media transport button (play, pause, play_pause, next, previous) to whichever media app is currently active.",
+            properties = mapOf(
+                "command" to enumProp("Media key command.", listOf("play_pause", "play", "pause", "next", "previous"))
+            ),
+            required = listOf("command")
         ))
         put(func(
             name = "set_alarm",
@@ -92,8 +118,14 @@ object ToolDeclarations {
 
         // --- Spotify Integration ---
         put(func(
+            name = "spotify_play_in_app",
+            description = "Open the Spotify app directly and search/play a song, artist, genre, or playlist (e.g. 'Kashmiri songs'). Works even if Spotify Web API is not connected.",
+            properties = mapOf("query" to stringProp("Song, artist, genre, or playlist query to play in Spotify.")),
+            required = listOf("query")
+        ))
+        put(func(
             name = "spotify_search",
-            description = "Search songs and artists on Spotify via the connected Spotify account.",
+            description = "Search songs and artists on Spotify via the connected Spotify Web API account.",
             properties = mapOf(
                 "query" to stringProp("Song title, artist, or keyword to search."),
                 "limit" to intProp("Max number of tracks to return (1-10).")
@@ -217,7 +249,7 @@ object ToolDeclarations {
         put(func(
             name = "get_weather",
             description = "Fetch live weather conditions and today's high/low from Open-Meteo. Leave city blank to use default city or device coarse location.",
-            properties = mapOf("city" to stringProp("City name such as Mumbai, Delhi, Bengaluru, London.")),
+            properties = mapOf("city" to stringProp("City name such as Mumbai, Delhi, Bengaluru, Srinagar.")),
             required = emptyList()
         ))
         put(func(
@@ -236,6 +268,61 @@ object ToolDeclarations {
             properties = emptyMap(),
             required = emptyList()
         ))
+    }
+
+    /**
+     * Converts the single-source Gemini tool declarations into OpenAI Chat Completions JSON Schema tools.
+     */
+    fun buildOpenAiTools(): JSONArray {
+        val gemini = buildFunctionDeclarations()
+        return JSONArray().apply {
+            for (i in 0 until gemini.length()) {
+                val fn = gemini.getJSONObject(i)
+                val openAiParams = convertSchemaToJsonSchema(fn.optJSONObject("parameters"))
+                put(JSONObject().apply {
+                    put("type", "function")
+                    put("function", JSONObject().apply {
+                        put("name", fn.getString("name"))
+                        put("description", fn.optString("description", ""))
+                        put("parameters", openAiParams)
+                    })
+                })
+            }
+        }
+    }
+
+    private fun convertSchemaToJsonSchema(geminiSchema: JSONObject?): JSONObject {
+        if (geminiSchema == null) {
+            return JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject())
+        }
+        val out = JSONObject()
+        val type = geminiSchema.optString("type", "OBJECT").lowercase()
+        out.put("type", type)
+        if (geminiSchema.has("description")) {
+            out.put("description", geminiSchema.getString("description"))
+        }
+        if (geminiSchema.has("enum")) {
+            out.put("enum", geminiSchema.getJSONArray("enum"))
+        }
+        if (geminiSchema.has("properties")) {
+            val srcProps = geminiSchema.getJSONObject("properties")
+            val dstProps = JSONObject()
+            val keys = srcProps.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                dstProps.put(k, convertSchemaToJsonSchema(srcProps.getJSONObject(k)))
+            }
+            out.put("properties", dstProps)
+        }
+        if (geminiSchema.has("items")) {
+            out.put("items", convertSchemaToJsonSchema(geminiSchema.getJSONObject("items")))
+        }
+        if (geminiSchema.has("required")) {
+            out.put("required", geminiSchema.getJSONArray("required"))
+        }
+        return out
     }
 
     private fun func(

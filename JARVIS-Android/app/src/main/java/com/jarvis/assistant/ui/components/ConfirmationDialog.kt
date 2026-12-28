@@ -105,6 +105,30 @@ fun ConfirmationDialog(
                     )
                 }
 
+                if (confirmation.type == ConfirmationType.PHONE_CALL) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = JarvisColors.DeepBlack.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, JarvisColors.BorderHairline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = confirmation.recipient ?: "Phone Call",
+                                color = JarvisColors.HoloCyan,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = confirmation.phoneNumber.orEmpty(),
+                                color = JarvisColors.TextPrimary,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                    }
+                }
+
                 if (confirmation.type == ConfirmationType.SAVE_MEMORY) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(

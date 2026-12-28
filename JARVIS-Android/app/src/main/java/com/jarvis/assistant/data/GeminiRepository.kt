@@ -1,10 +1,12 @@
 package com.jarvis.assistant.data
 
-import com.jarvis.assistant.BuildConfig
+import com.jarvis.assistant.ai.AgentPromptBuilder
+import com.jarvis.assistant.ai.ApiErrorClassifier
 import com.jarvis.assistant.ai.ToolDeclarations
 import com.jarvis.assistant.ai.ToolExecutor
 import com.jarvis.assistant.core.security.SecureCredentialStore
 import com.jarvis.assistant.data.model.ActionExecutionRecord
+import com.jarvis.assistant.data.model.AiProvider
 import com.jarvis.assistant.data.model.GroundingSource
 import com.jarvis.assistant.data.model.MemoryItem
 import com.jarvis.assistant.data.model.PendingConfirmation
@@ -17,8 +19,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -55,9 +55,10 @@ class GeminiRepository(
         val apiKey = credentialStore.getGeminiApiKey()
         if (apiKey.isBlank()) {
             throw IllegalStateException(
-                "GEMINI_API_KEY is not configured. Add it securely in Settings > API Keys or local.properties."
+                "Gemini API key is not configured. Open API Settings (gear icon) to add your Gemini key."
             )
         }
+        val activeModel = credentialStore.getGeminiModel()
 
         val contents = JSONArray().apply {
             history.takeLast(16).forEach { msg ->
@@ -68,7 +69,11 @@ class GeminiRepository(
             }
         }
 
-        val systemInstruction = buildSystemInstruction(userPreferredName, memories)
+        val systemInstruction = JSONObject().put(
+            "parts",
+            JSONArray().put(JSONObject().put("text", AgentPromptBuilder.buildSystemPrompt(userPreferredName, memories)))
+        )
+
         val tools = JSONArray().apply {
             put(JSONObject().put("google_search", JSONObject()))
             put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations()))
@@ -95,7 +100,7 @@ class GeminiRepository(
             }
 
             val roundOutput = try {
-                streamOneRound(apiKey, payload, onTextChunk)
+                streamOneRound(apiKey, activeModel, payload, onTextChunk)
             } catch (e: ToolComboException) {
                 if (useSearchTool) {
                     useSearchTool = false
@@ -104,7 +109,7 @@ class GeminiRepository(
                         put("contents", contents)
                         put("tools", JSONArray().put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations())))
                     }
-                    streamOneRound(apiKey, fallbackPayload, onTextChunk)
+                    streamOneRound(apiKey, activeModel, fallbackPayload, onTextChunk)
                 } else {
                     throw e
                 }
@@ -183,11 +188,12 @@ class GeminiRepository(
 
     private suspend fun streamOneRound(
         apiKey: String,
+        model: String,
         payload: JSONObject,
         onTextChunk: suspend (String) -> Unit
     ): StreamRoundOutput {
         val url =
-            "https://generativelanguage.googleapis.com/v1beta/models/${BuildConfig.GEMINI_MODEL}:streamGenerateContent?alt=sse"
+            "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
 
         val request = Request.Builder()
             .url(url)
@@ -207,7 +213,8 @@ class GeminiRepository(
                 if (response.code == 400 && errorBody.contains("google_search", ignoreCase = true)) {
                     throw ToolComboException("Gemini API error (${response.code}): $errorBody")
                 }
-                throw IllegalStateException("Gemini API error (${response.code}): $errorBody")
+                val classified = ApiErrorClassifier.classifyHttpError(AiProvider.GEMINI, response.code, errorBody)
+                throw IllegalStateException(classified.userMessage)
             }
 
             val body = response.body ?: throw IllegalStateException("Empty response body from Gemini.")
@@ -277,47 +284,6 @@ class GeminiRepository(
         )
     }
 
-    private fun buildSystemInstruction(
-        userPreferredName: String,
-        memories: List<MemoryItem>
-    ): JSONObject {
-        val nowStr = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm z"))
-        val memoryBlock = if (memories.isEmpty()) {
-            "None saved yet."
-        } else {
-            memories.joinToString("\n") { "- [${it.category}] ${it.key}: ${it.value}" }
-        }
-
-        val prompt = """
-            You are JARVIS 2.0, an intelligent, futuristic personal AI agent on Android inspired by next-gen agents like Bhavishya.
-            Address the user as "$userPreferredName" when natural.
-
-            Language:
-            - Fluently understand English, Hindi (Devanagari), and Roman Hindi (Hinglish).
-            - Always reply in the same language and script the user used.
-            - Keep responses concise, helpful, natural for speech output, and well-structured.
-
-            Current local date/time: $nowStr
-
-            Strict truthfulness & safety rules:
-            - Use provided tools to take REAL actions (open apps, Spotify, WhatsApp drafts, reminders, tasks, weather, volume, flashlight, settings panels).
-            - NEVER claim an action succeeded unless the tool response has "succeeded": true.
-            - If a tool returns "awaiting_confirmation", clearly tell the user you prepared the confirmation card for their approval.
-            - If a tool returns "opened_app_awaiting_user", explain accurately that the app opened with the draft/info and needs their tap to finish.
-            - If a tool returns "permission_required", "unsupported", or "failed", explain honestly why and suggest the next step.
-            - Always use propose_save_memory (never assume consent) before remembering personal preferences.
-            - Use Google Search for current events, recent news, and changing real-world facts.
-
-            User-consented memories:
-            $memoryBlock
-        """.trimIndent()
-
-        return JSONObject().put(
-            "parts",
-            JSONArray().put(JSONObject().put("text", prompt))
-        )
-    }
-
     private data class ParsedFunctionCall(
         val id: String,
         val name: String,
@@ -334,6 +300,6 @@ class GeminiRepository(
     private class ToolComboException(message: String) : IllegalStateException(message)
 
     companion object {
-        private const val MAX_TOOL_ROUNDS = 4
+        private const val MAX_TOOL_ROUNDS = 6
     }
 }

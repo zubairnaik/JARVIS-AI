@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.jarvis.assistant.data.model.ActionStatus
+import com.jarvis.assistant.data.model.AiProvider
+import com.jarvis.assistant.data.model.CommandHistoryEntry
 import com.jarvis.assistant.data.model.MemoryItem
 import com.jarvis.assistant.data.model.ReminderItem
 import com.jarvis.assistant.data.model.TaskItem
@@ -23,6 +26,7 @@ class JarvisLocalStore(private val context: Context) {
         val TASKS = stringPreferencesKey("tasks_json")
         val REMINDERS = stringPreferencesKey("reminders_json")
         val MEMORIES = stringPreferencesKey("memories_json")
+        val COMMAND_HISTORY = stringPreferencesKey("command_history_json")
     }
 
     val tasksFlow: Flow<List<TaskItem>> = context.assistantDataStore.data.map { prefs ->
@@ -35,6 +39,10 @@ class JarvisLocalStore(private val context: Context) {
 
     val memoriesFlow: Flow<List<MemoryItem>> = context.assistantDataStore.data.map { prefs ->
         parseMemories(prefs[Keys.MEMORIES] ?: "[]")
+    }
+
+    val commandHistoryFlow: Flow<List<CommandHistoryEntry>> = context.assistantDataStore.data.map { prefs ->
+        parseCommandHistory(prefs[Keys.COMMAND_HISTORY] ?: "[]")
     }
 
     suspend fun getTasks(): List<TaskItem> = tasksFlow.first()
@@ -171,6 +179,18 @@ class JarvisLocalStore(private val context: Context) {
         context.assistantDataStore.edit { it[Keys.MEMORIES] = "[]" }
     }
 
+    suspend fun recordCommandHistory(entry: CommandHistoryEntry) {
+        context.assistantDataStore.edit { prefs ->
+            val current = parseCommandHistory(prefs[Keys.COMMAND_HISTORY] ?: "[]")
+            val next = (listOf(entry) + current).take(100)
+            prefs[Keys.COMMAND_HISTORY] = encodeCommandHistory(next)
+        }
+    }
+
+    suspend fun clearCommandHistory() {
+        context.assistantDataStore.edit { it[Keys.COMMAND_HISTORY] = "[]" }
+    }
+
     private suspend fun mutateTasks(transform: (List<TaskItem>) -> List<TaskItem>) {
         context.assistantDataStore.edit { prefs ->
             val next = transform(parseTasks(prefs[Keys.TASKS] ?: "[]"))
@@ -290,6 +310,48 @@ class JarvisLocalStore(private val context: Context) {
                         value = o.getString("value"),
                         category = o.optString("category", "Preference"),
                         consentedAtMillis = o.optLong("consentedAtMillis", 0L)
+                    )
+                )
+            }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun encodeCommandHistory(items: List<CommandHistoryEntry>): String = JSONArray().apply {
+        items.forEach { c ->
+            put(JSONObject().apply {
+                put("id", c.id)
+                put("timestampMillis", c.timestampMillis)
+                put("prompt", c.prompt)
+                put("provider", c.provider.name)
+                put("toolName", c.toolName)
+                put("label", c.label)
+                put("status", c.status.name)
+                put("summary", c.summary)
+            })
+        }
+    }.toString()
+
+    private fun parseCommandHistory(raw: String): List<CommandHistoryEntry> = try {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    CommandHistoryEntry(
+                        id = o.getString("id"),
+                        timestampMillis = o.optLong("timestampMillis", 0L),
+                        prompt = o.optString("prompt", ""),
+                        provider = runCatching {
+                            AiProvider.valueOf(o.optString("provider", AiProvider.GEMINI.name))
+                        }.getOrDefault(AiProvider.GEMINI),
+                        toolName = o.optString("toolName", ""),
+                        label = o.optString("label", ""),
+                        status = runCatching {
+                            ActionStatus.valueOf(o.optString("status", ActionStatus.FAILED.name))
+                        }.getOrDefault(ActionStatus.FAILED),
+                        summary = o.optString("summary", "")
                     )
                 )
             }

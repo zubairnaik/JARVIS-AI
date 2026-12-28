@@ -29,45 +29,41 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.data.JarvisSettings
+import com.jarvis.assistant.data.model.AiProvider
 import com.jarvis.assistant.ui.theme.JarvisColors
 
 @Composable
 fun SettingsScreen(
     settings: JarvisSettings,
+    activeProvider: AiProvider,
+    activeModelName: String,
+    hasActiveKey: Boolean,
     hasMicPermission: Boolean,
     hasNotificationPermission: Boolean,
     hasContactsPermission: Boolean,
+    hasCallPermission: Boolean,
     hasLocationPermission: Boolean,
+    batteryUnrestricted: Boolean,
     wakeWordRunning: Boolean,
     wakeWordStatus: String,
     accessibilityConnected: Boolean,
-    hasCustomGeminiKey: Boolean,
-    usingBuildConfigGeminiKey: Boolean,
-    initialSpotifyClientId: String,
+    onOpenApiSettings: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestContactsPermission: () -> Unit,
+    onRequestCallPermission: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
-    onSaveGeminiKey: (String) -> Unit,
-    onSaveSpotifyClientId: (String) -> Unit,
     onUpdateSettings: ((JarvisSettings) -> JarvisSettings) -> Unit,
     onClearHistory: () -> Unit
 ) {
-    var geminiKeyDraft by remember { mutableStateOf("") }
-    var spotifyIdDraft by remember(initialSpotifyClientId) { mutableStateOf(initialSpotifyClientId) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -86,76 +82,31 @@ fun SettingsScreen(
             color = JarvisColors.TextPrimary
         )
 
-        SettingCard(title = "Secure API Keys (Keystore Encrypted)") {
+        SettingCard(title = "AI Providers & API Keys") {
             Text(
-                text = when {
-                    hasCustomGeminiKey -> "Gemini API Key: Custom encrypted key stored"
-                    usingBuildConfigGeminiKey -> "Gemini API Key: Using BuildConfig key from build environment"
-                    else -> "Gemini API Key: Not configured yet"
-                },
-                color = if (hasCustomGeminiKey || usingBuildConfigGeminiKey) JarvisColors.EmeraldGlow else JarvisColors.AlertCoral,
-                style = MaterialTheme.typography.labelSmall
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = geminiKeyDraft,
-                onValueChange = { geminiKeyDraft = it },
-                label = { Text("Override Gemini API Key") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = JarvisColors.HoloCyan,
-                    unfocusedBorderColor = JarvisColors.BorderHairline,
-                    focusedTextColor = JarvisColors.TextPrimary,
-                    unfocusedTextColor = JarvisColors.TextPrimary
-                )
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        onSaveGeminiKey(geminiKeyDraft)
-                        geminiKeyDraft = ""
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Save Encrypted") }
-                if (hasCustomGeminiKey) {
-                    OutlinedButton(onClick = { onSaveGeminiKey("") }) {
-                        Text("Clear", color = JarvisColors.AlertCoral)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            OutlinedTextField(
-                value = spotifyIdDraft,
-                onValueChange = { spotifyIdDraft = it },
-                label = { Text("Spotify Client ID (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = JarvisColors.HoloCyan,
-                    unfocusedBorderColor = JarvisColors.BorderHairline,
-                    focusedTextColor = JarvisColors.TextPrimary,
-                    unfocusedTextColor = JarvisColors.TextPrimary
-                )
+                text = "Active: ${activeProvider.displayName} · $activeModelName",
+                color = if (hasActiveKey) JarvisColors.EmeraldGlow else JarvisColors.AlertCoral,
+                style = MaterialTheme.typography.bodyMedium
             )
             Text(
-                text = "Register redirect URI: jarvis-spotify://callback",
+                text = "Manage Gemini & OpenAI keys, test connections, switch models, and inspect quota/billing errors.",
                 color = JarvisColors.TextSecondary,
                 style = MaterialTheme.typography.labelSmall
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = { onSaveSpotifyClientId(spotifyIdDraft) },
-                modifier = Modifier.fillMaxWidth()
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = onOpenApiSettings,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = JarvisColors.HoloCyan,
+                    contentColor = JarvisColors.DeepBlack
+                )
             ) {
-                Text("Save Spotify Client ID")
+                Text("Open API Settings Dashboard")
             }
         }
 
-        SettingCard(title = "Voice, Speech & Wake Word") {
+        SettingCard(title = "Voice, Hands-Free & Wake Word") {
             SettingToggleRow(
                 title = "Voice Responses (TTS)",
                 subtitle = "Speak JARVIS replies aloud",
@@ -167,6 +118,12 @@ fun SettingsScreen(
                 subtitle = "Automatically read new responses",
                 checked = settings.autoSpeakResponses,
                 onCheckedChange = { enabled -> onUpdateSettings { it.copy(autoSpeakResponses = enabled) } }
+            )
+            SettingToggleRow(
+                title = "Hands-Free Auto-Listen",
+                subtitle = "Automatically resume listening after JARVIS finishes speaking",
+                checked = settings.handsFreeAutoRelisten,
+                onCheckedChange = { enabled -> onUpdateSettings { it.copy(handsFreeAutoRelisten = enabled) } }
             )
             SettingToggleRow(
                 title = "Wake Word Listener",
@@ -280,10 +237,18 @@ fun SettingsScreen(
             )
         }
 
-        SettingCard(title = "WhatsApp & Accessibility Safety") {
+        SettingCard(title = "Safety: Calls, WhatsApp & Accessibility") {
+            SettingToggleRow(
+                title = "Direct Phone Calls (After Confirm)",
+                subtitle = "If OFF, JARVIS opens the Dialer safely. If ON + CALL_PHONE granted, places calls after confirmation.",
+                checked = settings.directCallWithPermission,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(directCallWithPermission = enabled) }
+                }
+            )
             SettingToggleRow(
                 title = "Accessibility Send Assist",
-                subtitle = "After you tap Confirm on a draft, try clicking WhatsApp Send once (OFF by default).",
+                subtitle = "After you tap Confirm on a WhatsApp draft, try clicking Send once (OFF by default).",
                 checked = settings.whatsAppAutoSendWithAccessibility,
                 onCheckedChange = { enabled ->
                     onUpdateSettings { it.copy(whatsAppAutoSendWithAccessibility = enabled) }
@@ -300,8 +265,10 @@ fun SettingsScreen(
         SettingCard(title = "Permissions & Data") {
             PermissionRow("Microphone", hasMicPermission, "Grant", onRequestMicPermission)
             PermissionRow("Notifications (Android 13+)", hasNotificationPermission, "Grant", onRequestNotificationPermission)
-            PermissionRow("Contacts (WhatsApp lookup)", hasContactsPermission, "Grant", onRequestContactsPermission)
+            PermissionRow("Contacts (Calls & WhatsApp)", hasContactsPermission, "Grant", onRequestContactsPermission)
+            PermissionRow("Phone Call (Direct Call optional)", hasCallPermission, "Grant", onRequestCallPermission)
             PermissionRow("Coarse Location (Weather)", hasLocationPermission, "Grant", onRequestLocationPermission)
+            PermissionRow("Unrestricted Battery (Background)", batteryUnrestricted, "Open", onOpenBatterySettings)
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = onClearHistory,
@@ -341,7 +308,7 @@ private fun PermissionRow(
                 style = MaterialTheme.typography.labelSmall
             )
         }
-        if (!granted || actionLabel == "Manage") {
+        if (!granted || actionLabel == "Manage" || actionLabel == "Open") {
             OutlinedButton(onClick = onAction) { Text(actionLabel) }
         }
     }

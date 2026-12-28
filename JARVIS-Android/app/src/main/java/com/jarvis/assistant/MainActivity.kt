@@ -14,7 +14,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Checklist
@@ -35,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import com.jarvis.assistant.ui.components.ConfirmationDialog
+import com.jarvis.assistant.ui.screens.ApiSettingsScreen
 import com.jarvis.assistant.ui.screens.DashboardScreen
 import com.jarvis.assistant.ui.screens.HubScreen
 import com.jarvis.assistant.ui.screens.SettingsScreen
@@ -64,6 +67,7 @@ class MainActivity : ComponentActivity() {
             JarvisTheme {
                 val uiState by viewModel.uiState.collectAsState()
                 var currentTab by remember { mutableStateOf(JarvisTab.CORE) }
+                var showApiSettings by remember { mutableStateOf(false) }
 
                 var hasMicPermission by remember { mutableStateOf(isGranted(Manifest.permission.RECORD_AUDIO)) }
                 var hasNotificationPermission by remember {
@@ -74,6 +78,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 var hasContactsPermission by remember { mutableStateOf(isGranted(Manifest.permission.READ_CONTACTS)) }
+                var hasCallPermission by remember { mutableStateOf(isGranted(Manifest.permission.CALL_PHONE)) }
                 var hasLocationPermission by remember { mutableStateOf(isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)) }
 
                 val micLauncher = rememberLauncherForActivityResult(
@@ -88,124 +93,156 @@ class MainActivity : ComponentActivity() {
                 val contactsLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
                 ) { hasContactsPermission = it }
+                val callLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { hasCallPermission = it }
                 val locationLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
                 ) { hasLocationPermission = it }
 
-                Scaffold(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .imePadding(),
-                    containerColor = JarvisColors.DeepBlack,
-                    bottomBar = {
-                        NavigationBar(
-                            containerColor = JarvisColors.DarkNavy,
-                            contentColor = JarvisColors.TextPrimary
-                        ) {
-                            JarvisTab.entries.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = currentTab == tab,
-                                    onClick = { currentTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = JarvisColors.HoloCyan,
-                                        selectedTextColor = JarvisColors.HoloCyan,
-                                        indicatorColor = JarvisColors.CoreBlue.copy(alpha = 0.22f),
-                                        unselectedIconColor = JarvisColors.TextSecondary,
-                                        unselectedTextColor = JarvisColors.TextSecondary
-                                    )
-                                )
-                            }
-                        }
-                    }
-                ) { innerPadding ->
+                if (showApiSettings) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .imePadding()
                     ) {
-                        when (currentTab) {
-                            JarvisTab.CORE -> DashboardScreen(
-                                state = uiState,
-                                onInputChanged = viewModel::onInputChanged,
-                                onSendClick = { viewModel.sendMessage() },
-                                onQuickPromptClick = { prompt -> viewModel.sendMessage(prompt) },
-                                onMicClick = {
-                                    if (hasMicPermission) {
-                                        viewModel.toggleListening()
-                                    } else {
-                                        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
-                                onStopSpeakingClick = viewModel::stopSpeaking,
-                                onClearChatClick = viewModel::clearConversation,
-                                onDismissError = viewModel::clearError,
-                                onDismissBanner = viewModel::clearBanner
-                            )
+                        ApiSettingsScreen(
+                            state = uiState,
+                            initialSpotifyClientId = viewModel.getSpotifyClientId(),
+                            onSelectProvider = viewModel::selectAiProvider,
+                            onSaveApiKey = viewModel::saveApiKey,
+                            onDeleteApiKey = viewModel::deleteApiKey,
+                            onTestConnection = viewModel::testApiConnection,
+                            onSelectModel = viewModel::selectModel,
+                            onSaveSpotifyClientId = viewModel::saveSpotifyClientId,
+                            onBack = { showApiSettings = false }
+                        )
+                    }
+                } else {
+                    Scaffold(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .imePadding(),
+                        containerColor = JarvisColors.DeepBlack,
+                        bottomBar = {
+                            NavigationBar(
+                                containerColor = JarvisColors.DarkNavy,
+                                contentColor = JarvisColors.TextPrimary
+                            ) {
+                                JarvisTab.entries.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = currentTab == tab,
+                                        onClick = { currentTab = tab },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = JarvisColors.HoloCyan,
+                                            selectedTextColor = JarvisColors.HoloCyan,
+                                            indicatorColor = JarvisColors.CoreBlue.copy(alpha = 0.22f),
+                                            unselectedIconColor = JarvisColors.TextSecondary,
+                                            unselectedTextColor = JarvisColors.TextSecondary
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        ) {
+                            when (currentTab) {
+                                JarvisTab.CORE -> DashboardScreen(
+                                    state = uiState,
+                                    onInputChanged = viewModel::onInputChanged,
+                                    onSendClick = { viewModel.sendMessage() },
+                                    onQuickPromptClick = { prompt -> viewModel.sendMessage(prompt) },
+                                    onMicClick = {
+                                        if (hasMicPermission) {
+                                            viewModel.toggleListening()
+                                        } else {
+                                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                    onStopSpeakingClick = viewModel::stopSpeaking,
+                                    onClearChatClick = viewModel::clearConversation,
+                                    onOpenApiSettingsClick = { showApiSettings = true },
+                                    onDismissError = viewModel::clearError,
+                                    onDismissBanner = viewModel::clearBanner
+                                )
 
-                            JarvisTab.TASKS -> TasksRemindersScreen(
-                                tasks = uiState.tasks,
-                                reminders = uiState.reminders,
-                                onAddTask = { title, priority -> viewModel.addTask(title, priority = priority) },
-                                onToggleTask = viewModel::toggleTask,
-                                onDeleteTask = viewModel::deleteTask,
-                                onAddReminder = { title, at -> viewModel.addReminder(title, triggerAtMillis = at) },
-                                onMarkReminderDone = viewModel::markReminderDone,
-                                onDeleteReminder = viewModel::deleteReminder
-                            )
+                                JarvisTab.TASKS -> TasksRemindersScreen(
+                                    tasks = uiState.tasks,
+                                    reminders = uiState.reminders,
+                                    onAddTask = { title, priority -> viewModel.addTask(title, priority = priority) },
+                                    onToggleTask = viewModel::toggleTask,
+                                    onDeleteTask = viewModel::deleteTask,
+                                    onAddReminder = { title, at -> viewModel.addReminder(title, triggerAtMillis = at) },
+                                    onMarkReminderDone = viewModel::markReminderDone,
+                                    onDeleteReminder = viewModel::deleteReminder
+                                )
 
-                            JarvisTab.HUB -> HubScreen(
-                                state = uiState,
-                                onConnectSpotify = { viewModel.startSpotifyAuth(this@MainActivity) },
-                                onDisconnectSpotify = viewModel::disconnectSpotify,
-                                onRefreshSpotify = viewModel::refreshSpotifyState,
-                                onSpotifySearch = viewModel::searchSpotify,
-                                onSpotifyControl = viewModel::spotifyControl,
-                                onCreatePlaylist = viewModel::createSpotifyPlaylist,
-                                onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
-                                onWhatsAppCompose = viewModel::requestWhatsAppCompose,
-                                onFetchWeather = viewModel::fetchWeather,
-                                onToggleFlashlight = viewModel::toggleFlashlight,
-                                onAdjustVolume = viewModel::adjustVolume,
-                                onOpenSettingsPanel = viewModel::openSettingsPanel,
-                                onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
-                                onDeleteMemory = viewModel::deleteMemory,
-                                onClearMemories = viewModel::clearAllMemories
-                            )
+                                JarvisTab.HUB -> HubScreen(
+                                    state = uiState,
+                                    onConnectSpotify = { viewModel.startSpotifyAuth(this@MainActivity) },
+                                    onDisconnectSpotify = viewModel::disconnectSpotify,
+                                    onRefreshSpotify = viewModel::refreshSpotifyState,
+                                    onSpotifySearch = viewModel::searchSpotify,
+                                    onSpotifyPlayInApp = viewModel::playInSpotifyApp,
+                                    onSendMediaCommand = viewModel::sendMediaCommand,
+                                    onSpotifyControl = viewModel::spotifyControl,
+                                    onCreatePlaylist = viewModel::createSpotifyPlaylist,
+                                    onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+                                    onWhatsAppCompose = viewModel::requestWhatsAppCompose,
+                                    onFetchWeather = viewModel::fetchWeather,
+                                    onToggleFlashlight = viewModel::toggleFlashlight,
+                                    onAdjustVolume = viewModel::adjustVolume,
+                                    onOpenSettingsPanel = viewModel::openSettingsPanel,
+                                    onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                                    onDeleteMemory = viewModel::deleteMemory,
+                                    onClearMemories = viewModel::clearAllMemories,
+                                    onClearCommandHistory = viewModel::clearCommandHistory
+                                )
 
-                            JarvisTab.SETTINGS -> SettingsScreen(
-                                settings = uiState.settings,
-                                hasMicPermission = hasMicPermission,
-                                hasNotificationPermission = hasNotificationPermission,
-                                hasContactsPermission = hasContactsPermission,
-                                hasLocationPermission = hasLocationPermission,
-                                wakeWordRunning = uiState.wakeWordRunning,
-                                wakeWordStatus = uiState.wakeWordStatus,
-                                accessibilityConnected = uiState.accessibilityConnected,
-                                hasCustomGeminiKey = uiState.hasCustomGeminiKey,
-                                usingBuildConfigGeminiKey = uiState.usingBuildConfigGeminiKey,
-                                initialSpotifyClientId = viewModel.getSpotifyClientId(),
-                                onRequestMicPermission = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                                onRequestNotificationPermission = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                },
-                                onRequestContactsPermission = { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) },
-                                onRequestLocationPermission = { locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
-                                onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
-                                onToggleWakeWord = { enabled ->
-                                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
-                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                    viewModel.setWakeWordEnabled(enabled, hasMicPermission)
-                                },
-                                onSaveGeminiKey = viewModel::saveGeminiApiKey,
-                                onSaveSpotifyClientId = viewModel::saveSpotifyClientId,
-                                onUpdateSettings = viewModel::updateSettings,
-                                onClearHistory = viewModel::clearConversation
-                            )
+                                JarvisTab.SETTINGS -> SettingsScreen(
+                                    settings = uiState.settings,
+                                    activeProvider = uiState.activeProvider,
+                                    activeModelName = uiState.activeModelName,
+                                    hasActiveKey = uiState.hasActiveProviderKey,
+                                    hasMicPermission = hasMicPermission,
+                                    hasNotificationPermission = hasNotificationPermission,
+                                    hasContactsPermission = hasContactsPermission,
+                                    hasCallPermission = hasCallPermission,
+                                    hasLocationPermission = hasLocationPermission,
+                                    batteryUnrestricted = uiState.batteryUnrestricted,
+                                    wakeWordRunning = uiState.wakeWordRunning,
+                                    wakeWordStatus = uiState.wakeWordStatus,
+                                    accessibilityConnected = uiState.accessibilityConnected,
+                                    onOpenApiSettings = { showApiSettings = true },
+                                    onRequestMicPermission = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                                    onRequestNotificationPermission = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    },
+                                    onRequestContactsPermission = { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                                    onRequestCallPermission = { callLauncher.launch(Manifest.permission.CALL_PHONE) },
+                                    onRequestLocationPermission = { locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
+                                    onOpenBatterySettings = viewModel::openBatteryOptimizationSettings,
+                                    onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                                    onToggleWakeWord = { enabled ->
+                                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        viewModel.setWakeWordEnabled(enabled, hasMicPermission)
+                                    },
+                                    onUpdateSettings = viewModel::updateSettings,
+                                    onClearHistory = viewModel::clearConversation
+                                )
+                            }
                         }
                     }
                 }

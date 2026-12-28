@@ -2,6 +2,39 @@ package com.jarvis.assistant.data.model
 
 import org.json.JSONObject
 
+enum class AiProvider(val displayName: String, val defaultModel: String) {
+    GEMINI("Google Gemini", "gemini-3.8-flash"),
+    OPENAI("OpenAI", "gpt-4o-mini")
+}
+
+enum class ConnectionState {
+    NOT_TESTED,
+    TESTING,
+    CONNECTED,
+    INVALID_KEY,
+    QUOTA_EXCEEDED,
+    BILLING_ERROR,
+    ERROR
+}
+
+data class ProviderStatus(
+    val state: ConnectionState = ConnectionState.NOT_TESTED,
+    val message: String = "Not tested yet",
+    val latencyMs: Long? = null,
+    val checkedAtMillis: Long? = null
+)
+
+data class CommandHistoryEntry(
+    val id: String,
+    val timestampMillis: Long,
+    val prompt: String,
+    val provider: AiProvider,
+    val toolName: String,
+    val label: String,
+    val status: ActionStatus,
+    val summary: String
+)
+
 enum class ActionStatus {
     SUCCEEDED,
     AWAITING_CONFIRMATION,
@@ -44,6 +77,7 @@ data class ToolActionResult(
 
 enum class ConfirmationType {
     WHATSAPP_SEND,
+    PHONE_CALL,
     SAVE_MEMORY,
     DELETE_TASK,
     DELETE_REMINDER,

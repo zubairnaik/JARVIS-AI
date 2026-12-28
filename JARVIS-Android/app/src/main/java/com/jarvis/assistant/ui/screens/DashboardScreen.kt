@@ -27,16 +27,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,7 +65,9 @@ import com.jarvis.assistant.data.ChatMessage
 import com.jarvis.assistant.data.MessageRole
 import com.jarvis.assistant.data.model.ActionExecutionRecord
 import com.jarvis.assistant.data.model.ActionStatus
+import com.jarvis.assistant.data.model.ConnectionState
 import com.jarvis.assistant.ui.components.JarvisCore
+import com.jarvis.assistant.ui.components.VoiceWaveform
 import com.jarvis.assistant.ui.theme.JarvisColors
 import com.jarvis.assistant.viewmodel.JarvisUiState
 import java.text.SimpleDateFormat
@@ -80,6 +83,7 @@ fun DashboardScreen(
     onMicClick: () -> Unit,
     onStopSpeakingClick: () -> Unit,
     onClearChatClick: () -> Unit,
+    onOpenApiSettingsClick: () -> Unit,
     onDismissError: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
@@ -89,6 +93,16 @@ fun DashboardScreen(
         if (state.messages.isNotEmpty()) {
             listState.animateScrollToItem(state.messages.lastIndex)
         }
+    }
+
+    val providerDotColor = when {
+        state.activeProviderStatus.state == ConnectionState.CONNECTED -> JarvisColors.EmeraldGlow
+        state.activeProviderStatus.state == ConnectionState.QUOTA_EXCEEDED ||
+            state.activeProviderStatus.state == ConnectionState.BILLING_ERROR -> JarvisColors.AmberWarn
+        state.activeProviderStatus.state == ConnectionState.INVALID_KEY ||
+            state.activeProviderStatus.state == ConnectionState.ERROR -> JarvisColors.AlertCoral
+        state.hasActiveProviderKey -> JarvisColors.HoloCyan
+        else -> JarvisColors.AlertCoral
     }
 
     Column(
@@ -104,15 +118,15 @@ fun DashboardScreen(
                 )
             )
     ) {
-        // Header with Clock & Status
+        // Header with Clock, Provider Pill, and Gear Icon
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -121,7 +135,7 @@ fun DashboardScreen(
                         text = "JARVIS 2.0",
                         style = MaterialTheme.typography.titleMedium,
                         color = JarvisColors.TextPrimary,
-                        letterSpacing = 1.6.sp
+                        letterSpacing = 1.5.sp
                     )
                     if (state.wakeWordRunning) {
                         Surface(
@@ -138,7 +152,7 @@ fun DashboardScreen(
                                     imageVector = Icons.Rounded.GraphicEq,
                                     contentDescription = null,
                                     tint = JarvisColors.EmeraldGlow,
-                                    modifier = Modifier.size(12.dp)
+                                    modifier = Modifier.size(11.dp)
                                 )
                                 Text(
                                     text = "WAKE",
@@ -153,15 +167,49 @@ fun DashboardScreen(
                 Text(
                     text = "${state.formattedTime} · ${state.formattedDate}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = JarvisColors.TextSecondary
+                    color = JarvisColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                // Connected Provider Status Pill (tap opens API Settings Dashboard)
+                Surface(
+                    onClick = onOpenApiSettingsClick,
+                    shape = RoundedCornerShape(10.dp),
+                    color = JarvisColors.ElevatedNavy,
+                    border = BorderStroke(1.dp, providerDotColor.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(providerDotColor, CircleShape)
+                        )
+                        Text(
+                            text = if (state.hasActiveProviderKey) {
+                                "${state.activeProvider.name} · ${state.activeModelName}"
+                            } else {
+                                "${state.activeProvider.name} · Add API Key"
+                            },
+                            color = JarvisColors.ArcGlow,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (state.isSpeaking) {
                     IconButton(onClick = onStopSpeakingClick) {
                         Icon(
-                            imageVector = Icons.Rounded.VolumeOff,
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
                             contentDescription = "Stop voice output",
                             tint = JarvisColors.EmeraldGlow
                         )
@@ -181,21 +229,42 @@ fun DashboardScreen(
                         }
                     )
                 }
+                // Dedicated Gear Icon -> API Settings Dashboard
+                IconButton(onClick = onOpenApiSettingsClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Open API Settings",
+                        tint = JarvisColors.HoloCyan
+                    )
+                }
             }
         }
 
-        // Animated Reactive Orb
-        Box(
+        // Animated AI Core + Real-Time Voice Waveform
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             JarvisCore(
                 coreState = state.coreState,
                 audioLevel = state.audioLevel,
-                size = if (state.messages.isEmpty()) 205.dp else 132.dp
+                size = if (state.messages.isEmpty()) 178.dp else 118.dp
             )
+            Spacer(modifier = Modifier.height(4.dp))
+            VoiceWaveform(
+                coreState = state.coreState,
+                audioLevel = state.audioLevel,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+            if (state.isListening) {
+                Text(
+                    text = "Listening... speak in English or Hindi",
+                    color = JarvisColors.HoloCyan,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
         }
 
         // Status / Error banners
@@ -228,36 +297,31 @@ fun DashboardScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Voice & agent core ready in English, Hindi, or Roman Hindi.",
+                            text = if (state.hasActiveProviderKey) {
+                                "Try a voice command or tap a quick action below."
+                            } else {
+                                "Tap the gear icon (top right) to configure your Gemini or OpenAI API key."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = JarvisColors.TextSecondary
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            QuickPromptChip("Morning briefing") {
-                                onQuickPromptClick("Give me a quick morning briefing including my tasks and reminders.")
-                            }
-                            QuickPromptChip("Weather") {
-                                onQuickPromptClick("What is the weather today?")
-                            }
-                            QuickPromptChip("Open Spotify") {
-                                onQuickPromptClick("Open Spotify.")
-                            }
-                            QuickPromptChip("Aaj ka plan?") {
-                                onQuickPromptClick("Aaj ka schedule kaise plan karein?")
-                            }
-                            QuickPromptChip("Set reminder 15m") {
-                                onQuickPromptClick("Remind me in 15 minutes to drink water.")
-                            }
+                            QuickPromptChip("Open YouTube") { onQuickPromptClick("Open YouTube.") }
+                            QuickPromptChip("Flashlight ON") { onQuickPromptClick("Turn on flashlight.") }
+                            QuickPromptChip("Play Kashmiri songs") { onQuickPromptClick("Open Spotify and play Kashmiri songs.") }
+                            QuickPromptChip("Alarm 7 AM") { onQuickPromptClick("Set an alarm for 7 AM.") }
+                            QuickPromptChip("Weather") { onQuickPromptClick("What is the weather today?") }
+                            QuickPromptChip("Aaj ka plan?") { onQuickPromptClick("Aaj ka schedule kaise plan karein?") }
                         }
                     }
                 }
@@ -496,7 +560,7 @@ private fun MessageBubble(
                                     maxLines = 1
                                 )
                                 Icon(
-                                    imageVector = Icons.Rounded.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                     contentDescription = null,
                                     tint = JarvisColors.ArcGlow,
                                     modifier = Modifier.size(11.dp)

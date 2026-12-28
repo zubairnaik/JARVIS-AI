@@ -140,6 +140,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         @Volatile
         private var pendingSend: PendingWhatsAppSend? = null
         private val mainHandler = Handler(Looper.getMainLooper())
+        private var timeoutRunnable: Runnable? = null
 
         fun isEnabledInSettings(context: Context): Boolean {
             val enabledServices = Settings.Secure.getString(
@@ -160,18 +161,23 @@ class JarvisAccessibilityService : AccessibilityService() {
             timeoutMs: Long = 5_000L,
             onResult: (Boolean, String) -> Unit
         ) {
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingSend = PendingWhatsAppSend(
                 expiresAtMillis = System.currentTimeMillis() + timeoutMs,
                 onResult = onResult
             )
-            mainHandler.postDelayed({
+            val runnable = Runnable {
                 if (pendingSend != null && System.currentTimeMillis() >= (pendingSend?.expiresAtMillis ?: 0L)) {
                     clearPendingSend(false, "WhatsApp Send button was not found before timeout.")
                 }
-            }, timeoutMs + 200L)
+            }
+            timeoutRunnable = runnable
+            mainHandler.postDelayed(runnable, timeoutMs + 200L)
         }
 
         private fun clearPendingSend(clicked: Boolean, reason: String) {
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            timeoutRunnable = null
             val current = pendingSend ?: return
             pendingSend = null
             mainHandler.post { current.onResult(clicked, reason) }

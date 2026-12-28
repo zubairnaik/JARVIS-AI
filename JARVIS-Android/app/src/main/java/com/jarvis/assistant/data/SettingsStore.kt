@@ -39,7 +39,9 @@ data class JarvisSettings(
     val userPreferredName: String = "Sir",
     val wakeWordEnabled: Boolean = false,
     val wakePhrase: String = "hey jarvis",
+    val handsFreeAutoRelisten: Boolean = false,
     val whatsAppAutoSendWithAccessibility: Boolean = false,
+    val directCallWithPermission: Boolean = false,
     val defaultCity: String = ""
 )
 
@@ -55,7 +57,9 @@ class SettingsStore(private val context: Context) {
         val PREFERRED_NAME = stringPreferencesKey("preferred_name")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val WAKE_PHRASE = stringPreferencesKey("wake_phrase")
+        val HANDS_FREE_RELISTEN = booleanPreferencesKey("hands_free_auto_relisten")
         val WHATSAPP_AUTO_SEND = booleanPreferencesKey("whatsapp_auto_send")
+        val DIRECT_CALL = booleanPreferencesKey("direct_call_with_permission")
         val DEFAULT_CITY = stringPreferencesKey("default_city")
         val CHAT_HISTORY = stringPreferencesKey("chat_history_json")
     }
@@ -71,7 +75,9 @@ class SettingsStore(private val context: Context) {
             userPreferredName = prefs[Keys.PREFERRED_NAME] ?: "Sir",
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             wakePhrase = prefs[Keys.WAKE_PHRASE] ?: "hey jarvis",
+            handsFreeAutoRelisten = prefs[Keys.HANDS_FREE_RELISTEN] ?: false,
             whatsAppAutoSendWithAccessibility = prefs[Keys.WHATSAPP_AUTO_SEND] ?: false,
+            directCallWithPermission = prefs[Keys.DIRECT_CALL] ?: false,
             defaultCity = prefs[Keys.DEFAULT_CITY] ?: ""
         )
     }
@@ -93,7 +99,9 @@ class SettingsStore(private val context: Context) {
                 userPreferredName = prefs[Keys.PREFERRED_NAME] ?: "Sir",
                 wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
                 wakePhrase = prefs[Keys.WAKE_PHRASE] ?: "hey jarvis",
+                handsFreeAutoRelisten = prefs[Keys.HANDS_FREE_RELISTEN] ?: false,
                 whatsAppAutoSendWithAccessibility = prefs[Keys.WHATSAPP_AUTO_SEND] ?: false,
+                directCallWithPermission = prefs[Keys.DIRECT_CALL] ?: false,
                 defaultCity = prefs[Keys.DEFAULT_CITY] ?: ""
             )
             val next = transform(current)
@@ -106,7 +114,9 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.PREFERRED_NAME] = next.userPreferredName
             prefs[Keys.WAKE_WORD_ENABLED] = next.wakeWordEnabled
             prefs[Keys.WAKE_PHRASE] = next.wakePhrase.trim().lowercase().ifBlank { "hey jarvis" }
+            prefs[Keys.HANDS_FREE_RELISTEN] = next.handsFreeAutoRelisten
             prefs[Keys.WHATSAPP_AUTO_SEND] = next.whatsAppAutoSendWithAccessibility
+            prefs[Keys.DIRECT_CALL] = next.directCallWithPermission
             prefs[Keys.DEFAULT_CITY] = next.defaultCity.trim()
         }
     }

@@ -1,6 +1,8 @@
 package com.jarvis.assistant
 
 import android.app.Application
+import com.jarvis.assistant.ai.ApiConnectionTester
+import com.jarvis.assistant.ai.OpenAiRepository
 import com.jarvis.assistant.ai.ToolExecutor
 import com.jarvis.assistant.automation.PhoneController
 import com.jarvis.assistant.core.security.SecureCredentialStore
@@ -37,6 +39,10 @@ class JarvisApplication : Application() {
         private set
     lateinit var geminiRepository: GeminiRepository
         private set
+    lateinit var openAiRepository: OpenAiRepository
+        private set
+    lateinit var apiConnectionTester: ApiConnectionTester
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -61,5 +67,10 @@ class JarvisApplication : Application() {
             credentialStore = credentialStore,
             toolExecutor = toolExecutor
         )
+        openAiRepository = OpenAiRepository(
+            credentialStore = credentialStore,
+            toolExecutor = toolExecutor
+        )
+        apiConnectionTester = ApiConnectionTester()
     }
 }

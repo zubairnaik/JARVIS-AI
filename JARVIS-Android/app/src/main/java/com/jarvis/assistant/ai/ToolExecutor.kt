@@ -69,7 +69,68 @@ class ToolExecutor(
 
                 "set_flashlight" -> phoneController.setFlashlight(args.optBoolean("enabled", true))
 
-                "set_brightness" -> phoneController.setBrightness(args.optInt("percent", 50))
+                "set_brightness" -> phoneController.adjustBrightness(
+                    action = args.optString("action", "set"),
+                    percent = if (args.has("percent") && !args.isNull("percent")) args.optInt("percent") else null
+                )
+
+                "toggle_bluetooth" -> phoneController.toggleBluetoothPanel(args.optBoolean("enabled", true))
+
+                "call_contact" -> {
+                    val recipient = args.optString("recipient_name").trim()
+                    var phone = args.optString("phone_number").trim()
+                    if (phone.isBlank() && recipient.isNotBlank()) {
+                        if (!whatsAppController.hasContactsPermission()) {
+                            return ToolActionResult(
+                                status = ActionStatus.PERMISSION_REQUIRED,
+                                label = "Contacts Permission",
+                                message = "READ_CONTACTS permission is needed to find \"$recipient\". Grant Contacts permission in Settings or provide the phone number."
+                            )
+                        }
+                        val matches = whatsAppController.findContacts(recipient)
+                        if (matches.isEmpty()) {
+                            return ToolActionResult(
+                                status = ActionStatus.FAILED,
+                                label = "Contact Not Found",
+                                message = "No contact found matching \"$recipient\"."
+                            )
+                        }
+                        if (matches.size > 1) {
+                            val listJson = JSONArray().apply {
+                                matches.forEach { put(JSONObject().put("name", it.displayName).put("phone", it.phoneNumber)) }
+                            }
+                            return ToolActionResult(
+                                status = ActionStatus.AWAITING_CONFIRMATION,
+                                label = "Multiple Contacts",
+                                message = "Found multiple matches for \"$recipient\". Ask the user which one to call.",
+                                data = JSONObject().put("matches", listJson)
+                            )
+                        }
+                        phone = matches.first().phoneNumber
+                    }
+                    if (phone.isBlank()) {
+                        return ToolActionResult(ActionStatus.FAILED, "Phone Call", "Specify a contact name or phone number.")
+                    }
+                    val confirmation = PendingConfirmation(
+                        id = UUID.randomUUID().toString(),
+                        type = ConfirmationType.PHONE_CALL,
+                        title = "Call ${recipient.ifBlank { phone }}?",
+                        description = "Confirm calling ${recipient.ifBlank { phone }} ($phone). JARVIS opens the Dialer safely (or places the call if Direct Call & CALL_PHONE permission are enabled).",
+                        confirmLabel = "Call",
+                        recipient = recipient.ifBlank { null },
+                        phoneNumber = phone
+                    )
+                    ToolActionResult(
+                        status = ActionStatus.AWAITING_CONFIRMATION,
+                        label = "Confirm Call",
+                        message = "Waiting for user confirmation before calling ${recipient.ifBlank { phone }}.",
+                        pendingConfirmation = confirmation
+                    )
+                }
+
+                "media_control" -> phoneController.sendMediaKeyCommand(args.optString("command", "play_pause"))
+
+                "spotify_play_in_app" -> phoneController.playInSpotifyApp(args.optString("query"))
 
                 "open_settings_panel" -> phoneController.openSettingsScreen(args.optString("panel", "settings"))
 
@@ -534,9 +595,16 @@ class ToolExecutor(
     suspend fun executeConfirmedAction(
         confirmation: PendingConfirmation,
         editedMessage: String? = null,
-        attemptWhatsAppAutoSend: Boolean = false
+        attemptWhatsAppAutoSend: Boolean = false,
+        allowDirectCall: Boolean = false
     ): ToolActionResult {
         return when (confirmation.type) {
+            ConfirmationType.PHONE_CALL -> phoneController.dialOrCall(
+                phoneNumber = confirmation.phoneNumber.orEmpty(),
+                recipientName = confirmation.recipient.orEmpty(),
+                allowDirectCall = allowDirectCall
+            )
+
             ConfirmationType.WHATSAPP_SEND -> {
                 val msg = (editedMessage ?: confirmation.messageDraft).orEmpty().trim()
                 if (msg.isBlank()) {

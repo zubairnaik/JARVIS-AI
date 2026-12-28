@@ -64,4 +64,25 @@ class ToolDeclarationsAndExecutorTest {
         assertEquals("Clear sky", WeatherRepository.mapWmoCode(0))
         assertEquals("Thunderstorm", WeatherRepository.mapWmoCode(95))
     }
+
+    @Test
+    fun openAiToolsIncludeAllNewVoiceControlFunctionsWithLowercaseTypes() {
+        val tools = ToolDeclarations.buildOpenAiTools()
+        assertTrue(tools.length() >= 25)
+        val names = mutableSetOf<String>()
+        for (i in 0 until tools.length()) {
+            val wrapper = tools.getJSONObject(i)
+            assertEquals("function", wrapper.getString("type"))
+            val fn = wrapper.getJSONObject("function")
+            names.add(fn.getString("name"))
+            val params = fn.getJSONObject("parameters")
+            assertEquals("object", params.getString("type"))
+        }
+        assertTrue("call_contact" in names)
+        assertTrue("spotify_play_in_app" in names)
+        assertTrue("media_control" in names)
+        assertTrue("toggle_bluetooth" in names)
+        assertTrue("set_brightness" in names)
+        assertTrue("whatsapp_prepare_message" in names)
+    }
 }

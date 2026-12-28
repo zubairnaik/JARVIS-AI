@@ -62,12 +62,21 @@ class WakeWordService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
+                if (!_isRunning.value) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 isPausedExternally = true
                 handler.removeCallbacks(restartRunnable)
                 destroyRecognizer()
+                _lastStatus.value = "Paused during active voice/TTS"
                 return START_STICKY
             }
             ACTION_RESUME -> {
+                if (!_isRunning.value) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 isPausedExternally = false
                 scheduleRestart(500L)
                 return START_STICKY
@@ -75,6 +84,13 @@ class WakeWordService : Service() {
             ACTION_UPDATE_CONFIG -> {
                 intent.getStringExtra(EXTRA_LOCALE)?.let { activeLocale = it }
                 intent.getStringExtra(EXTRA_WAKE_PHRASE)?.let { activeWakePhrase = it }
+                if (!_isRunning.value) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, buildNotification())
+                return START_STICKY
             }
             else -> {
                 intent?.getStringExtra(EXTRA_LOCALE)?.let { activeLocale = it }

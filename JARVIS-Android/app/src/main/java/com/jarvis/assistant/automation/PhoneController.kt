@@ -295,7 +295,7 @@ class PhoneController(private val context: Context) {
         }
     }
 
-    fun setBrightness(percent: Int): ToolActionResult {
+    fun adjustBrightness(action: String, percent: Int?): ToolActionResult {
         if (!Settings.System.canWrite(context)) {
             val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
                 data = Uri.parse("package:${context.packageName}")
@@ -309,19 +309,33 @@ class PhoneController(private val context: Context) {
             )
         }
         return try {
-            val clamped = percent.coerceIn(5, 100)
-            val value = Math.round((clamped / 100f) * 255f)
+            val currentRaw = runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            }.getOrDefault(128)
+            val currentPct = ((currentRaw * 100f) / 255f).toInt().coerceIn(5, 100)
+            val step = (percent ?: 20).coerceIn(5, 80)
+
+            val targetPct = when (action.trim().lowercase()) {
+                "up", "increase" -> (currentPct + step).coerceIn(5, 100)
+                "down", "decrease" -> (currentPct - step).coerceIn(5, 100)
+                else -> (percent ?: currentPct).coerceIn(5, 100)
+            }
+            val value = Math.round((targetPct / 100f) * 255f)
             Settings.System.putInt(
                 context.contentResolver,
                 Settings.System.SCREEN_BRIGHTNESS_MODE,
                 Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
             )
             Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+
+            // Verify actual written value
+            val verifiedRaw = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            val verifiedPct = Math.round((verifiedRaw * 100f) / 255f)
             ToolActionResult(
                 status = ActionStatus.SUCCEEDED,
-                label = "Brightness $clamped%",
-                message = "Set screen brightness to $clamped%.",
-                data = JSONObject().put("brightnessPercent", clamped)
+                label = "Brightness $verifiedPct%",
+                message = "Set screen brightness from $currentPct% to $verifiedPct%.",
+                data = JSONObject().put("previousPercent", currentPct).put("brightnessPercent", verifiedPct)
             )
         } catch (e: Exception) {
             ToolActionResult(
@@ -329,6 +343,175 @@ class PhoneController(private val context: Context) {
                 label = "Brightness",
                 message = "Failed to change brightness: ${e.message}"
             )
+        }
+    }
+
+    fun toggleBluetoothPanel(wantEnabled: Boolean): ToolActionResult {
+        val adapter = runCatching {
+            val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+            mgr?.adapter
+        }.getOrNull()
+
+        val alreadyMatches = runCatching {
+            adapter != null && adapter.isEnabled == wantEnabled
+        }.getOrDefault(false)
+
+        if (alreadyMatches) {
+            return ToolActionResult(
+                status = ActionStatus.SUCCEEDED,
+                label = if (wantEnabled) "Bluetooth Already On" else "Bluetooth Already Off",
+                message = "Bluetooth is already ${if (wantEnabled) "enabled" else "disabled"}."
+            )
+        }
+
+        return try {
+            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            ToolActionResult(
+                status = ActionStatus.OPENED_APP_AWAITING_USER,
+                label = "Bluetooth Settings Opened",
+                message = "Android 13+ prohibits apps from toggling Bluetooth silently. Opened Bluetooth Settings so you can switch it ${if (wantEnabled) "ON" else "OFF"}."
+            )
+        } catch (e: Exception) {
+            ToolActionResult(
+                status = ActionStatus.FAILED,
+                label = "Bluetooth Settings",
+                message = "Could not open Bluetooth settings: ${e.message}"
+            )
+        }
+    }
+
+    fun dialOrCall(phoneNumber: String, recipientName: String, allowDirectCall: Boolean): ToolActionResult {
+        val cleanPhone = phoneNumber.trim()
+        if (cleanPhone.isBlank()) {
+            return ToolActionResult(ActionStatus.FAILED, "Phone Call", "Phone number is empty.")
+        }
+        val uri = Uri.parse("tel:${Uri.encode(cleanPhone)}")
+        val hasCallPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
+        return try {
+            if (allowDirectCall && hasCallPerm) {
+                val intent = Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                ToolActionResult(
+                    status = ActionStatus.SUCCEEDED,
+                    label = "Calling ${recipientName.ifBlank { cleanPhone }}",
+                    message = "Placed call to ${recipientName.ifBlank { cleanPhone }} ($cleanPhone).",
+                    data = JSONObject().put("phone", cleanPhone).put("recipient", recipientName)
+                )
+            } else {
+                val intent = Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                ToolActionResult(
+                    status = ActionStatus.OPENED_APP_AWAITING_USER,
+                    label = "Dialer Ready",
+                    message = "Opened Phone Dialer with ${recipientName.ifBlank { cleanPhone }} ($cleanPhone). Tap Call to connect." +
+                        if (allowDirectCall && !hasCallPerm) " (CALL_PHONE permission not granted.)" else "",
+                    data = JSONObject().put("phone", cleanPhone).put("recipient", recipientName)
+                )
+            }
+        } catch (e: Exception) {
+            ToolActionResult(
+                status = ActionStatus.FAILED,
+                label = "Phone Call Failed",
+                message = "Could not start dialer/call: ${e.message}"
+            )
+        }
+    }
+
+    fun playInSpotifyApp(query: String): ToolActionResult {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return openApp("spotify")
+        val pm = context.packageManager
+        val spotifyInstalled = pm.getLaunchIntentForPackage("com.spotify.music") != null
+        if (!spotifyInstalled) {
+            return ToolActionResult(
+                status = ActionStatus.FAILED,
+                label = "Spotify Not Installed",
+                message = "Spotify app is not installed on this device."
+            )
+        }
+
+        return try {
+            val playIntent = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage("com.spotify.music")
+                putExtra(android.app.SearchManager.QUERY, cleanQuery)
+                putExtra(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (playIntent.resolveActivity(pm) != null) {
+                context.startActivity(playIntent)
+                ToolActionResult(
+                    status = ActionStatus.SUCCEEDED,
+                    label = "Spotify: $cleanQuery",
+                    message = "Sent \"$cleanQuery\" to Spotify to search and start playback.",
+                    data = JSONObject().put("query", cleanQuery)
+                )
+            } else {
+                val searchUri = Uri.parse("spotify:search:${Uri.encode(cleanQuery)}")
+                context.startActivity(Intent(Intent.ACTION_VIEW, searchUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                ToolActionResult(
+                    status = ActionStatus.OPENED_APP_AWAITING_USER,
+                    label = "Spotify Search Opened",
+                    message = "Opened Spotify search for \"$cleanQuery\". Tap a track to start playing."
+                )
+            }
+        } catch (e: Exception) {
+            ToolActionResult(
+                status = ActionStatus.FAILED,
+                label = "Spotify Launch Failed",
+                message = "Could not launch Spotify playback search: ${e.message}"
+            )
+        }
+    }
+
+    fun sendMediaKeyCommand(command: String): ToolActionResult {
+        val keyCode = when (command.trim().lowercase()) {
+            "play" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+            "play_pause", "toggle" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            else -> return ToolActionResult(
+                status = ActionStatus.FAILED,
+                label = "Media Control",
+                message = "Unsupported media command: $command"
+            )
+        }
+        return try {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+            ToolActionResult(
+                status = ActionStatus.SUCCEEDED,
+                label = "Media: $command",
+                message = "Dispatched Android media key \"$command\" to the active media session."
+            )
+        } catch (e: Exception) {
+            ToolActionResult(
+                status = ActionStatus.FAILED,
+                label = "Media Control Failed",
+                message = "Could not dispatch media key: ${e.message}"
+            )
+        }
+    }
+
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun openBatteryOptimizationSettings(): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
