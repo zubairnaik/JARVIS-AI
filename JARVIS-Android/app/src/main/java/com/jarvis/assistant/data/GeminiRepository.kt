@@ -1,6 +1,7 @@
 package com.jarvis.assistant.data
 
 import com.jarvis.assistant.ai.AgentPromptBuilder
+import com.jarvis.assistant.ai.ApiConnectionTester
 import com.jarvis.assistant.ai.ApiErrorClassifier
 import com.jarvis.assistant.ai.ToolDeclarations
 import com.jarvis.assistant.ai.ToolExecutor
@@ -29,14 +30,24 @@ data class AgentTurnResult(
     val sources: List<GroundingSource>
 )
 
+class ApiRequestException(
+    val classified: ApiErrorClassifier.ClassifiedError,
+    val endpoint: String,
+    val model: String,
+    val keySource: String,
+    val maskedKey: String
+) : IllegalStateException(classified.userMessage)
+
 class GeminiRepository(
     private val credentialStore: SecureCredentialStore,
-    private val toolExecutor: ToolExecutor
+    private val toolExecutor: ToolExecutor,
+    private val baseUrl: String = ApiConnectionTester.DEFAULT_GEMINI_BASE_URL
 ) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .build()
 
     private val jsonMedia = "application/json".toMediaType()
@@ -46,6 +57,8 @@ class GeminiRepository(
         userPreferredName: String,
         memories: List<MemoryItem>,
         defaultCity: String,
+        enableWebSearch: Boolean = false,
+        enableActionTools: Boolean = true,
         onTextChunk: suspend (String) -> Unit,
         onActionRecord: suspend (ActionExecutionRecord) -> Unit,
         onPendingConfirmation: suspend (PendingConfirmation) -> Unit,
@@ -58,7 +71,9 @@ class GeminiRepository(
                 "Gemini API key is not configured. Open API Settings (gear icon) to add your Gemini key."
             )
         }
-        val activeModel = credentialStore.getGeminiModel()
+        val activeModel = credentialStore.getGeminiModel().removePrefix("models/")
+        val keySource = credentialStore.getKeySourceLabel(AiProvider.GEMINI)
+        val maskedKey = SecureCredentialStore.maskApiKey(apiKey)
 
         val contents = JSONArray().apply {
             history.takeLast(16).forEach { msg ->
@@ -75,8 +90,12 @@ class GeminiRepository(
         )
 
         val tools = JSONArray().apply {
-            put(JSONObject().put("google_search", JSONObject()))
-            put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations()))
+            if (enableWebSearch) {
+                put(JSONObject().put("google_search", JSONObject()))
+            }
+            if (enableActionTools) {
+                put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations()))
+            }
         }
 
         val executedActions = mutableListOf<ActionExecutionRecord>()
@@ -84,32 +103,43 @@ class GeminiRepository(
         val sources = mutableListOf<GroundingSource>()
         val accumulatedText = StringBuilder()
 
-        var useSearchTool = true
+        var useSearchTool = enableWebSearch
 
         repeat(MAX_TOOL_ROUNDS) {
-            val activeTools = if (useSearchTool) {
-                tools
-            } else {
-                JSONArray().put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations()))
+            val activeTools = JSONArray().apply {
+                if (useSearchTool) {
+                    put(JSONObject().put("google_search", JSONObject()))
+                }
+                if (enableActionTools) {
+                    put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations()))
+                }
             }
 
             val payload = JSONObject().apply {
                 put("systemInstruction", systemInstruction)
                 put("contents", contents)
-                put("tools", activeTools)
+                if (activeTools.length() > 0) {
+                    put("tools", activeTools)
+                }
             }
 
             val roundOutput = try {
-                streamOneRound(apiKey, activeModel, payload, onTextChunk)
+                streamOneRound(apiKey, activeModel, keySource, maskedKey, payload, onTextChunk)
             } catch (e: ToolComboException) {
+                // Only fall back on HTTP 400 tool incompatibility — NEVER retry 429/billing/quota errors.
                 if (useSearchTool) {
                     useSearchTool = false
+                    val fallbackTools = JSONArray().apply {
+                        if (enableActionTools) {
+                            put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations()))
+                        }
+                    }
                     val fallbackPayload = JSONObject().apply {
                         put("systemInstruction", systemInstruction)
                         put("contents", contents)
-                        put("tools", JSONArray().put(JSONObject().put("function_declarations", ToolDeclarations.buildFunctionDeclarations())))
+                        if (fallbackTools.length() > 0) put("tools", fallbackTools)
                     }
-                    streamOneRound(apiKey, activeModel, fallbackPayload, onTextChunk)
+                    streamOneRound(apiKey, activeModel, keySource, maskedKey, fallbackPayload, onTextChunk)
                 } else {
                     throw e
                 }
@@ -189,12 +219,14 @@ class GeminiRepository(
     private suspend fun streamOneRound(
         apiKey: String,
         model: String,
+        keySource: String,
+        maskedKey: String,
         payload: JSONObject,
         onTextChunk: suspend (String) -> Unit
     ): StreamRoundOutput {
-        val url =
-            "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
+        val url = "${baseUrl.trimEnd('/')}/models/$model:streamGenerateContent?alt=sse"
 
+        // Sends ONLY x-goog-api-key and Content-Type (no project/org headers)
         val request = Request.Builder()
             .url(url)
             .addHeader("x-goog-api-key", apiKey)
@@ -213,8 +245,14 @@ class GeminiRepository(
                 if (response.code == 400 && errorBody.contains("google_search", ignoreCase = true)) {
                     throw ToolComboException("Gemini API error (${response.code}): $errorBody")
                 }
-                val classified = ApiErrorClassifier.classifyHttpError(AiProvider.GEMINI, response.code, errorBody)
-                throw IllegalStateException(classified.userMessage)
+                val classified = ApiErrorClassifier.classifyHttpError(
+                    provider = AiProvider.GEMINI,
+                    code = response.code,
+                    rawBody = errorBody,
+                    endpoint = url,
+                    model = model
+                )
+                throw ApiRequestException(classified, url, model, keySource, maskedKey)
             }
 
             val body = response.body ?: throw IllegalStateException("Empty response body from Gemini.")

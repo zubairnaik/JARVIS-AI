@@ -42,6 +42,8 @@ data class JarvisSettings(
     val handsFreeAutoRelisten: Boolean = false,
     val whatsAppAutoSendWithAccessibility: Boolean = false,
     val directCallWithPermission: Boolean = false,
+    val geminiWebSearchEnabled: Boolean = false,
+    val actionToolsEnabled: Boolean = true,
     val defaultCity: String = ""
 )
 
@@ -60,6 +62,8 @@ class SettingsStore(private val context: Context) {
         val HANDS_FREE_RELISTEN = booleanPreferencesKey("hands_free_auto_relisten")
         val WHATSAPP_AUTO_SEND = booleanPreferencesKey("whatsapp_auto_send")
         val DIRECT_CALL = booleanPreferencesKey("direct_call_with_permission")
+        val GEMINI_WEB_SEARCH = booleanPreferencesKey("gemini_web_search_enabled")
+        val ACTION_TOOLS_ENABLED = booleanPreferencesKey("action_tools_enabled")
         val DEFAULT_CITY = stringPreferencesKey("default_city")
         val CHAT_HISTORY = stringPreferencesKey("chat_history_json")
     }
@@ -78,6 +82,8 @@ class SettingsStore(private val context: Context) {
             handsFreeAutoRelisten = prefs[Keys.HANDS_FREE_RELISTEN] ?: false,
             whatsAppAutoSendWithAccessibility = prefs[Keys.WHATSAPP_AUTO_SEND] ?: false,
             directCallWithPermission = prefs[Keys.DIRECT_CALL] ?: false,
+            geminiWebSearchEnabled = prefs[Keys.GEMINI_WEB_SEARCH] ?: false,
+            actionToolsEnabled = prefs[Keys.ACTION_TOOLS_ENABLED] ?: true,
             defaultCity = prefs[Keys.DEFAULT_CITY] ?: ""
         )
     }
@@ -102,6 +108,8 @@ class SettingsStore(private val context: Context) {
                 handsFreeAutoRelisten = prefs[Keys.HANDS_FREE_RELISTEN] ?: false,
                 whatsAppAutoSendWithAccessibility = prefs[Keys.WHATSAPP_AUTO_SEND] ?: false,
                 directCallWithPermission = prefs[Keys.DIRECT_CALL] ?: false,
+                geminiWebSearchEnabled = prefs[Keys.GEMINI_WEB_SEARCH] ?: false,
+                actionToolsEnabled = prefs[Keys.ACTION_TOOLS_ENABLED] ?: true,
                 defaultCity = prefs[Keys.DEFAULT_CITY] ?: ""
             )
             val next = transform(current)
@@ -117,6 +125,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.HANDS_FREE_RELISTEN] = next.handsFreeAutoRelisten
             prefs[Keys.WHATSAPP_AUTO_SEND] = next.whatsAppAutoSendWithAccessibility
             prefs[Keys.DIRECT_CALL] = next.directCallWithPermission
+            prefs[Keys.GEMINI_WEB_SEARCH] = next.geminiWebSearchEnabled
+            prefs[Keys.ACTION_TOOLS_ENABLED] = next.actionToolsEnabled
             prefs[Keys.DEFAULT_CITY] = next.defaultCity.trim()
         }
     }

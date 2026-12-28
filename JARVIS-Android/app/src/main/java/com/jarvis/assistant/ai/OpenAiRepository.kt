@@ -2,6 +2,7 @@ package com.jarvis.assistant.ai
 
 import com.jarvis.assistant.core.security.SecureCredentialStore
 import com.jarvis.assistant.data.AgentTurnResult
+import com.jarvis.assistant.data.ApiRequestException
 import com.jarvis.assistant.data.ChatMessage
 import com.jarvis.assistant.data.MessageRole
 import com.jarvis.assistant.data.model.ActionExecutionRecord
@@ -23,15 +24,18 @@ import java.util.concurrent.TimeUnit
 
 /**
  * OpenAI Chat Completions client with SSE streaming and multi-turn tool calling.
- * Uses the user's Android Keystore-encrypted API key and selected model.
+ * Uses only the user's Android Keystore-encrypted OpenAI API key and selected model.
+ * Never sends OpenAI-Organization / OpenAI-Project headers and never retries 429/billing errors.
  */
 class OpenAiRepository(
     private val credentialStore: SecureCredentialStore,
-    private val toolExecutor: ToolExecutor
+    private val toolExecutor: ToolExecutor,
+    private val baseUrl: String = ApiConnectionTester.DEFAULT_OPENAI_BASE_URL
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .build()
 
     private val jsonMedia = "application/json".toMediaType()
@@ -41,6 +45,7 @@ class OpenAiRepository(
         userPreferredName: String,
         memories: List<MemoryItem>,
         defaultCity: String,
+        enableActionTools: Boolean = true,
         onTextChunk: suspend (String) -> Unit,
         onActionRecord: suspend (ActionExecutionRecord) -> Unit,
         onPendingConfirmation: suspend (PendingConfirmation) -> Unit,
@@ -53,6 +58,8 @@ class OpenAiRepository(
             )
         }
         val model = credentialStore.getOpenAiModel()
+        val keySource = credentialStore.getKeySourceLabel(AiProvider.OPENAI)
+        val maskedKey = SecureCredentialStore.maskApiKey(apiKey)
         val systemPrompt = AgentPromptBuilder.buildSystemPrompt(userPreferredName, memories)
 
         val messages = JSONArray().apply {
@@ -65,7 +72,7 @@ class OpenAiRepository(
             }
         }
 
-        val tools = ToolDeclarations.buildOpenAiTools()
+        val tools = if (enableActionTools) ToolDeclarations.buildOpenAiTools() else null
         val executedActions = mutableListOf<ActionExecutionRecord>()
         val pendingConfirmations = mutableListOf<PendingConfirmation>()
         val accumulatedText = StringBuilder()
@@ -74,11 +81,11 @@ class OpenAiRepository(
             val payload = JSONObject().apply {
                 put("model", model)
                 put("messages", messages)
-                put("tools", tools)
+                if (tools != null) put("tools", tools)
                 put("stream", true)
             }
 
-            val round = streamOneRound(apiKey, payload, onTextChunk)
+            val round = streamOneRound(apiKey, model, keySource, maskedKey, payload, onTextChunk)
             accumulatedText.append(round.text)
 
             if (round.toolCalls.isEmpty()) {
@@ -149,11 +156,17 @@ class OpenAiRepository(
 
     private suspend fun streamOneRound(
         apiKey: String,
+        model: String,
+        keySource: String,
+        maskedKey: String,
         payload: JSONObject,
         onTextChunk: suspend (String) -> Unit
     ): OpenAiRoundOutput {
+        val url = "${baseUrl.trimEnd('/')}/chat/completions"
+
+        // Sends ONLY Authorization: Bearer <key> and Content-Type (no org/project headers)
         val request = Request.Builder()
-            .url("https://api.openai.com/v1/chat/completions")
+            .url(url)
             .addHeader("Authorization", "Bearer $apiKey")
             .addHeader("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMedia))
@@ -165,8 +178,14 @@ class OpenAiRepository(
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string().orEmpty()
-                val classified = ApiErrorClassifier.classifyHttpError(AiProvider.OPENAI, response.code, errorBody)
-                throw IllegalStateException(classified.userMessage)
+                val classified = ApiErrorClassifier.classifyHttpError(
+                    provider = AiProvider.OPENAI,
+                    code = response.code,
+                    rawBody = errorBody,
+                    endpoint = url,
+                    model = model
+                )
+                throw ApiRequestException(classified, url, model, keySource, maskedKey)
             }
 
             val body = response.body ?: throw IllegalStateException("Empty response body from OpenAI.")

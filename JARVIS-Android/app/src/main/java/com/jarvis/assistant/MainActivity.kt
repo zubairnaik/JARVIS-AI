@@ -114,8 +114,14 @@ class MainActivity : ComponentActivity() {
                             onSelectProvider = viewModel::selectAiProvider,
                             onSaveApiKey = viewModel::saveApiKey,
                             onDeleteApiKey = viewModel::deleteApiKey,
-                            onTestConnection = viewModel::testApiConnection,
+                            onTestConnection = { provider, draft -> viewModel.testApiConnection(provider, draft) },
                             onSelectModel = viewModel::selectModel,
+                            onToggleGeminiWebSearch = { enabled ->
+                                viewModel.updateSettings { it.copy(geminiWebSearchEnabled = enabled) }
+                            },
+                            onToggleActionTools = { enabled ->
+                                viewModel.updateSettings { it.copy(actionToolsEnabled = enabled) }
+                            },
                             onSaveSpotifyClientId = viewModel::saveSpotifyClientId,
                             onBack = { showApiSettings = false }
                         )

@@ -21,7 +21,15 @@ data class ProviderStatus(
     val state: ConnectionState = ConnectionState.NOT_TESTED,
     val message: String = "Not tested yet",
     val latencyMs: Long? = null,
-    val checkedAtMillis: Long? = null
+    val checkedAtMillis: Long? = null,
+    val httpCode: Int? = null,
+    val errorCode: String? = null,
+    val errorDetails: String? = null,
+    val endpoint: String? = null,
+    val modelTested: String? = null,
+    val keySource: String? = null,
+    val maskedKeyUsed: String? = null,
+    val stageSummary: String? = null
 )
 
 data class CommandHistoryEntry(

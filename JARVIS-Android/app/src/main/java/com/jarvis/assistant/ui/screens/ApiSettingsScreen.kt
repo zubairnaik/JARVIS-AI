@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +39,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -65,8 +68,10 @@ fun ApiSettingsScreen(
     onSelectProvider: (AiProvider) -> Unit,
     onSaveApiKey: (AiProvider, String) -> Unit,
     onDeleteApiKey: (AiProvider) -> Unit,
-    onTestConnection: (AiProvider) -> Unit,
+    onTestConnection: (AiProvider, String?) -> Unit,
     onSelectModel: (AiProvider, String) -> Unit,
+    onToggleGeminiWebSearch: (Boolean) -> Unit,
+    onToggleActionTools: (Boolean) -> Unit,
     onSaveSpotifyClientId: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -106,7 +111,7 @@ fun ApiSettingsScreen(
             Icon(
                 imageVector = Icons.Rounded.Security,
                 contentDescription = null,
-                tint = JarvisColors.EmeraldGlow,
+                tint = if (state.usingInMemoryKeystoreFallback) JarvisColors.AmberWarn else JarvisColors.EmeraldGlow,
                 modifier = Modifier.padding(end = 10.dp)
             )
         }
@@ -118,6 +123,28 @@ fun ApiSettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (state.usingInMemoryKeystoreFallback) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = JarvisColors.AmberWarn.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, JarvisColors.AmberWarn.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = JarvisColors.AmberWarn)
+                        Text(
+                            text = "Keystore fallback active (${state.keystoreWarning ?: "unavailable"}). Keys entered in this session stay in memory only until restarted.",
+                            color = JarvisColors.AmberWarn,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            }
+
             // Provider Switcher
             ApiCard(title = "Active AI Provider") {
                 Row(
@@ -166,23 +193,68 @@ fun ApiSettingsScreen(
                 }
             }
 
+            // Request & Quota Compatibility Controls
+            ApiCard(title = "Request Options & Quota Diagnostics") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Gemini Google Search Grounding", color = JarvisColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "OFF by default because Google Search grounding uses separate Gemini quota and often triggers 429 RESOURCE_EXHAUSTED on free-tier keys.",
+                            color = JarvisColors.TextSecondary,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.geminiWebSearchEnabled,
+                        onCheckedChange = onToggleGeminiWebSearch,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = JarvisColors.DeepBlack,
+                            checkedTrackColor = JarvisColors.HoloCyan
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Phone Action Tools", color = JarvisColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Sends JARVIS tool schemas with chat requests (~17 KB). Turn OFF to test minimal chat tokens if hitting rate/token limits.",
+                            color = JarvisColors.TextSecondary,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.actionToolsEnabled,
+                        onCheckedChange = onToggleActionTools,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = JarvisColors.DeepBlack,
+                            checkedTrackColor = JarvisColors.HoloCyan
+                        )
+                    )
+                }
+            }
+
             // Gemini Provider Card
             ProviderConfigCard(
                 provider = AiProvider.GEMINI,
                 isActive = state.activeProvider == AiProvider.GEMINI,
                 hasStoredKey = state.hasCustomGeminiKey || state.usingBuildConfigGeminiKey,
                 maskedKey = state.geminiMaskedKey,
-                keySourceNote = when {
-                    state.hasCustomGeminiKey -> "Custom encrypted key (Keystore)"
-                    state.usingBuildConfigGeminiKey -> "Using BuildConfig key from build"
-                    else -> "No key configured"
-                },
+                keySourceNote = state.geminiKeySource,
                 status = state.geminiStatus,
                 selectedModel = state.geminiModel,
                 availableModels = state.geminiModels,
                 onSaveKey = { onSaveApiKey(AiProvider.GEMINI, it) },
                 onDeleteKey = { onDeleteApiKey(AiProvider.GEMINI) },
-                onTestConnection = { onTestConnection(AiProvider.GEMINI) },
+                onTestConnection = { draft -> onTestConnection(AiProvider.GEMINI, draft) },
                 onSelectModel = { onSelectModel(AiProvider.GEMINI, it) }
             )
 
@@ -192,13 +264,13 @@ fun ApiSettingsScreen(
                 isActive = state.activeProvider == AiProvider.OPENAI,
                 hasStoredKey = state.hasOpenAiKey,
                 maskedKey = state.openAiMaskedKey,
-                keySourceNote = if (state.hasOpenAiKey) "Custom encrypted key (Keystore)" else "No key configured",
+                keySourceNote = state.openAiKeySource,
                 status = state.openAiStatus,
                 selectedModel = state.openAiModel,
                 availableModels = state.openAiModels,
                 onSaveKey = { onSaveApiKey(AiProvider.OPENAI, it) },
                 onDeleteKey = { onDeleteApiKey(AiProvider.OPENAI) },
-                onTestConnection = { onTestConnection(AiProvider.OPENAI) },
+                onTestConnection = { draft -> onTestConnection(AiProvider.OPENAI, draft) },
                 onSelectModel = { onSelectModel(AiProvider.OPENAI, it) }
             )
 
@@ -240,13 +312,14 @@ fun ApiSettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Keystore Security",
+                        text = "Keystore Security & Request Policy",
                         color = JarvisColors.EmeraldGlow,
                         style = MaterialTheme.typography.titleMedium
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "All API keys are encrypted locally using Android Keystore (AES256-GCM EncryptedSharedPreferences). Keys are never hardcoded into the APK, never uploaded to GitHub, and never written to logs.",
+                        text = "Keys are encrypted locally with Android Keystore (AES256-GCM EncryptedSharedPreferences) using synchronous commit(). " +
+                            "No OpenAI-Organization or Project headers are sent. HTTP 429/quota/billing errors are NEVER retried automatically. Full API keys are never logged or embedded in GitHub.",
                         color = JarvisColors.TextSecondary,
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -270,7 +343,7 @@ private fun ProviderConfigCard(
     availableModels: List<String>,
     onSaveKey: (String) -> Unit,
     onDeleteKey: () -> Unit,
-    onTestConnection: () -> Unit,
+    onTestConnection: (String?) -> Unit,
     onSelectModel: (String) -> Unit
 ) {
     var keyDraft by remember { mutableStateOf("") }
@@ -278,6 +351,7 @@ private fun ProviderConfigCard(
     var customModelDraft by remember(selectedModel) { mutableStateOf(selectedModel) }
 
     val statusColor = statusDotColor(status.state)
+    val canTest = status.state != ConnectionState.TESTING && (hasStoredKey || keyDraft.isNotBlank())
 
     ApiCard(
         title = if (isActive) "${provider.displayName} (Active)" else provider.displayName,
@@ -289,7 +363,11 @@ private fun ProviderConfigCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
                 Icon(Icons.Rounded.Key, contentDescription = null, tint = JarvisColors.ArcGlow, modifier = Modifier.size(16.dp))
                 Text(keySourceNote, color = JarvisColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
             }
@@ -309,7 +387,7 @@ private fun ProviderConfigCard(
         OutlinedTextField(
             value = keyDraft,
             onValueChange = { keyDraft = it },
-            label = { Text(if (hasStoredKey) "Enter new key to update" else "Enter ${provider.displayName} API key") },
+            label = { Text(if (hasStoredKey) "Enter new key to update or test" else "Enter ${provider.displayName} API key") },
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { showKey = !showKey }) {
@@ -356,15 +434,15 @@ private fun ProviderConfigCard(
             }
 
             OutlinedButton(
-                onClick = onTestConnection,
-                enabled = status.state != ConnectionState.TESTING && hasStoredKey,
+                onClick = { onTestConnection(keyDraft.takeIf { it.isNotBlank() }) },
+                enabled = canTest,
                 modifier = Modifier.weight(1f)
             ) {
                 if (status.state == ConnectionState.TESTING) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = JarvisColors.HoloCyan)
                 } else {
                     Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(" Test", maxLines = 1)
+                    Text(if (keyDraft.isNotBlank()) " Test Draft" else " Test", maxLines = 1)
                 }
             }
 
@@ -375,7 +453,7 @@ private fun ProviderConfigCard(
             }
         }
 
-        // Connection Status Banner
+        // Connection Status + Detailed Diagnostics
         Spacer(modifier = Modifier.height(8.dp))
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -383,21 +461,45 @@ private fun ProviderConfigCard(
             border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (status.state == ConnectionState.CONNECTED) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = statusColor, modifier = Modifier.size(16.dp))
-                } else {
-                    Box(modifier = Modifier.size(8.dp).background(statusColor, CircleShape))
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (status.state == ConnectionState.CONNECTED) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = statusColor, modifier = Modifier.size(16.dp))
+                    } else {
+                        Box(modifier = Modifier.padding(top = 4.dp).size(8.dp).background(statusColor, CircleShape))
+                    }
+                    Text(
+                        text = status.message,
+                        color = statusColor,
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
-                Text(
-                    text = status.message,
-                    color = statusColor,
-                    style = MaterialTheme.typography.labelSmall
-                )
+
+                val hasDiag = status.stageSummary != null || status.httpCode != null ||
+                    status.modelTested != null || status.maskedKeyUsed != null
+                if (hasDiag) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    status.stageSummary?.let {
+                        DiagnosticRow("Stages", it)
+                    }
+                    status.httpCode?.let {
+                        DiagnosticRow("HTTP", "$it${status.errorCode?.let { c -> " ($c)" } ?: ""}")
+                    }
+                    status.modelTested?.let {
+                        DiagnosticRow("Model", it)
+                    }
+                    status.keySource?.let {
+                        DiagnosticRow("Key Source", "$it${status.maskedKeyUsed?.takeIf { m -> m.isNotBlank() }?.let { m -> " · $m" } ?: ""}")
+                    }
+                    DiagnosticRow("Org/Project", "None (key-scoped default)")
+                    DiagnosticRow("Auto-Retry", "Disabled on 429/billing/auth errors")
+                    status.errorDetails?.let {
+                        DiagnosticRow("Quota Detail", it)
+                    }
+                }
             }
         }
 
@@ -411,7 +513,7 @@ private fun ProviderConfigCard(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            availableModels.take(10).forEach { model ->
+            availableModels.take(12).forEach { model ->
                 FilterChip(
                     selected = selectedModel == model,
                     onClick = { onSelectModel(model) },
@@ -446,6 +548,16 @@ private fun ProviderConfigCard(
             }
         }
     }
+}
+
+@Composable
+private fun DiagnosticRow(label: String, value: String) {
+    Text(
+        text = "$label: $value",
+        color = JarvisColors.TextSecondary,
+        fontFamily = FontFamily.Monospace,
+        style = MaterialTheme.typography.labelSmall
+    )
 }
 
 private fun statusDotColor(state: ConnectionState): Color = when (state) {

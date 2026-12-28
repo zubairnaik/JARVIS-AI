@@ -82,6 +82,10 @@ data class JarvisUiState(
     val openAiStatus: ProviderStatus = ProviderStatus(),
     val geminiMaskedKey: String = "",
     val openAiMaskedKey: String = "",
+    val geminiKeySource: String = "No key configured",
+    val openAiKeySource: String = "No key configured",
+    val usingInMemoryKeystoreFallback: Boolean = false,
+    val keystoreWarning: String? = null,
     val hasCustomGeminiKey: Boolean = false,
     val usingBuildConfigGeminiKey: Boolean = false,
     val hasOpenAiKey: Boolean = false,
@@ -137,6 +141,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             openAiModel = credentialStore.getOpenAiModel(),
             geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
             openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
+            geminiKeySource = credentialStore.getKeySourceLabel(AiProvider.GEMINI),
+            openAiKeySource = credentialStore.getKeySourceLabel(AiProvider.OPENAI),
+            usingInMemoryKeystoreFallback = credentialStore.usingInMemoryFallback,
+            keystoreWarning = credentialStore.storageInitError,
             hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
             usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
             hasOpenAiKey = credentialStore.hasOpenAiKey()
@@ -188,6 +196,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             openAiModel = credentialStore.getOpenAiModel(),
             geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
             openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
+            geminiKeySource = credentialStore.getKeySourceLabel(AiProvider.GEMINI),
+            openAiKeySource = credentialStore.getKeySourceLabel(AiProvider.OPENAI),
+            usingInMemoryKeystoreFallback = credentialStore.usingInMemoryFallback,
+            keystoreWarning = credentialStore.storageInitError,
             hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
             usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
             hasOpenAiKey = credentialStore.hasOpenAiKey()
@@ -415,6 +427,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         userPreferredName = currentSettings.userPreferredName,
                         memories = currentMemories,
                         defaultCity = currentSettings.defaultCity,
+                        enableWebSearch = currentSettings.geminiWebSearchEnabled,
+                        enableActionTools = currentSettings.actionToolsEnabled,
                         onTextChunk = onChunk,
                         onActionRecord = onAction,
                         onPendingConfirmation = onConfirm,
@@ -427,6 +441,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         userPreferredName = currentSettings.userPreferredName,
                         memories = currentMemories,
                         defaultCity = currentSettings.defaultCity,
+                        enableActionTools = currentSettings.actionToolsEnabled,
                         onTextChunk = onChunk,
                         onActionRecord = onAction,
                         onPendingConfirmation = onConfirm,
@@ -451,6 +466,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 settingsStore.saveHistory(_messages.value)
 
+                val okStatus = ProviderStatus(
+                    state = ConnectionState.CONNECTED,
+                    message = "Last chat response succeeded on ${if (provider == AiProvider.GEMINI) credentialStore.getGeminiModel() else credentialStore.getOpenAiModel()}",
+                    checkedAtMillis = System.currentTimeMillis(),
+                    httpCode = 200,
+                    modelTested = if (provider == AiProvider.GEMINI) credentialStore.getGeminiModel() else credentialStore.getOpenAiModel(),
+                    keySource = credentialStore.getKeySourceLabel(provider),
+                    maskedKeyUsed = credentialStore.getMaskedKey(provider),
+                    stageSummary = "Chat stream HTTP 200"
+                )
+                _transient.update {
+                    if (provider == AiProvider.GEMINI) it.copy(geminiStatus = okStatus)
+                    else it.copy(openAiStatus = okStatus)
+                }
+
                 if (currentSettings.voiceRepliesEnabled && currentSettings.autoSpeakResponses) {
                     awaitAutoRelistenAfterSpeech =
                         currentSettings.handsFreeAutoRelisten && result.pendingConfirmations.isEmpty()
@@ -459,6 +489,29 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         rate = currentSettings.speechRate,
                         pitch = currentSettings.speechPitch,
                         fallbackLocaleTag = currentSettings.recognitionLocale
+                    )
+                }
+            } catch (e: com.jarvis.assistant.data.ApiRequestException) {
+                awaitAutoRelistenAfterSpeech = false
+                _messages.update { list -> list.filterNot { it.id == assistantId && it.text.isBlank() && it.actions.isEmpty() } }
+                val failStatus = ProviderStatus(
+                    state = e.classified.state,
+                    message = e.classified.userMessage,
+                    checkedAtMillis = System.currentTimeMillis(),
+                    httpCode = e.classified.httpCode,
+                    errorCode = e.classified.errorCode,
+                    errorDetails = e.classified.errorDetails,
+                    endpoint = e.endpoint,
+                    modelTested = e.model,
+                    keySource = e.keySource,
+                    maskedKeyUsed = e.maskedKey,
+                    stageSummary = "Live chat request HTTP ${e.classified.httpCode} (no auto-retry)"
+                )
+                _transient.update {
+                    it.copy(
+                        errorMessage = e.classified.userMessage,
+                        geminiStatus = if (provider == AiProvider.GEMINI) failStatus else it.geminiStatus,
+                        openAiStatus = if (provider == AiProvider.OPENAI) failStatus else it.openAiStatus
                     )
                 }
             } catch (e: Exception) {
@@ -478,7 +531,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     // --- API Key Manager ---
     fun selectAiProvider(provider: AiProvider) {
         credentialStore.setActiveProvider(provider)
-        _transient.update { it.copy(activeProvider = provider, statusBanner = "Switched AI provider to ${provider.displayName}.") }
+        _transient.update {
+            it.copy(
+                activeProvider = provider,
+                errorMessage = null,
+                statusBanner = "Switched AI provider to ${provider.displayName} (${if (provider == AiProvider.GEMINI) credentialStore.getGeminiModel() else credentialStore.getOpenAiModel()})."
+            )
+        }
     }
 
     fun saveApiKey(provider: AiProvider, rawKey: String) {
@@ -486,16 +545,25 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             AiProvider.GEMINI -> credentialStore.setCustomGeminiApiKey(rawKey)
             AiProvider.OPENAI -> credentialStore.setOpenAiApiKey(rawKey)
         }
+        val resetStatus = ProviderStatus(
+            state = ConnectionState.NOT_TESTED,
+            message = "Key saved — tap Test to verify auth & generation.",
+            keySource = credentialStore.getKeySourceLabel(provider),
+            maskedKeyUsed = credentialStore.getMaskedKey(provider)
+        )
         _transient.update {
             it.copy(
+                errorMessage = null,
                 geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
                 openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
+                geminiKeySource = credentialStore.getKeySourceLabel(AiProvider.GEMINI),
+                openAiKeySource = credentialStore.getKeySourceLabel(AiProvider.OPENAI),
                 hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
                 usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
                 hasOpenAiKey = credentialStore.hasOpenAiKey(),
-                geminiStatus = if (provider == AiProvider.GEMINI) ProviderStatus(ConnectionState.NOT_TESTED, "Key updated — tap Test to verify.") else it.geminiStatus,
-                openAiStatus = if (provider == AiProvider.OPENAI) ProviderStatus(ConnectionState.NOT_TESTED, "Key updated — tap Test to verify.") else it.openAiStatus,
-                statusBanner = "${provider.displayName} API key encrypted and saved."
+                geminiStatus = if (provider == AiProvider.GEMINI) resetStatus else it.geminiStatus,
+                openAiStatus = if (provider == AiProvider.OPENAI) resetStatus else it.openAiStatus,
+                statusBanner = "${provider.displayName} API key encrypted and saved (${credentialStore.getMaskedKey(provider)})."
             )
         }
     }
@@ -505,34 +573,63 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             AiProvider.GEMINI -> credentialStore.clearCustomGeminiApiKey()
             AiProvider.OPENAI -> credentialStore.clearOpenAiApiKey()
         }
+        val resetStatus = ProviderStatus(
+            state = ConnectionState.NOT_TESTED,
+            message = "Key deleted.",
+            keySource = credentialStore.getKeySourceLabel(provider),
+            maskedKeyUsed = ""
+        )
         _transient.update {
             it.copy(
+                errorMessage = null,
                 geminiMaskedKey = credentialStore.getMaskedKey(AiProvider.GEMINI),
                 openAiMaskedKey = credentialStore.getMaskedKey(AiProvider.OPENAI),
+                geminiKeySource = credentialStore.getKeySourceLabel(AiProvider.GEMINI),
+                openAiKeySource = credentialStore.getKeySourceLabel(AiProvider.OPENAI),
                 hasCustomGeminiKey = credentialStore.hasCustomGeminiKey(),
                 usingBuildConfigGeminiKey = credentialStore.isUsingBuildConfigGeminiKey(),
                 hasOpenAiKey = credentialStore.hasOpenAiKey(),
-                geminiStatus = if (provider == AiProvider.GEMINI) ProviderStatus(ConnectionState.NOT_TESTED, "Custom key deleted.") else it.geminiStatus,
-                openAiStatus = if (provider == AiProvider.OPENAI) ProviderStatus(ConnectionState.NOT_TESTED, "Key deleted.") else it.openAiStatus,
+                geminiStatus = if (provider == AiProvider.GEMINI) resetStatus else it.geminiStatus,
+                openAiStatus = if (provider == AiProvider.OPENAI) resetStatus else it.openAiStatus,
                 statusBanner = "${provider.displayName} API key removed."
             )
         }
     }
 
-    fun testApiConnection(provider: AiProvider) {
-        val key = when (provider) {
-            AiProvider.GEMINI -> credentialStore.getGeminiApiKey()
-            AiProvider.OPENAI -> credentialStore.getOpenAiApiKey()
+    fun testApiConnection(provider: AiProvider, draftKey: String? = null) {
+        val currentStatus = if (provider == AiProvider.GEMINI) _transient.value.geminiStatus else _transient.value.openAiStatus
+        if (currentStatus.state == ConnectionState.TESTING) return
+
+        val usingDraft = !draftKey.isNullOrBlank()
+        val keyToTest = if (usingDraft) {
+            draftKey!!.trim()
+        } else {
+            credentialStore.getApiKey(provider)
         }
+        val keySource = if (usingDraft) {
+            "Unsaved draft key"
+        } else {
+            credentialStore.getKeySourceLabel(provider)
+        }
+        val model = if (provider == AiProvider.GEMINI) credentialStore.getGeminiModel() else credentialStore.getOpenAiModel()
+
+        val testingStatus = ProviderStatus(
+            state = ConnectionState.TESTING,
+            message = "Testing ${provider.displayName} ($model) — Stage 1 /models + Stage 2 generation...",
+            modelTested = model,
+            keySource = keySource
+        )
         _transient.update {
-            if (provider == AiProvider.GEMINI) {
-                it.copy(geminiStatus = ProviderStatus(ConnectionState.TESTING, "Testing Gemini API connection..."))
-            } else {
-                it.copy(openAiStatus = ProviderStatus(ConnectionState.TESTING, "Testing OpenAI API connection..."))
-            }
+            if (provider == AiProvider.GEMINI) it.copy(geminiStatus = testingStatus)
+            else it.copy(openAiStatus = testingStatus)
         }
         viewModelScope.launch {
-            val result = apiConnectionTester.testProvider(provider, key)
+            val result = apiConnectionTester.testProvider(
+                provider = provider,
+                apiKey = keyToTest,
+                selectedModel = model,
+                keySource = keySource
+            )
             _transient.update {
                 if (provider == AiProvider.GEMINI) {
                     it.copy(
