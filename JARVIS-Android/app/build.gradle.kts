@@ -17,7 +17,13 @@ val geminiApiKey = (
     localProperties.getProperty("GEMINI_API_KEY")
         ?: System.getenv("GEMINI_API_KEY")
         ?: ""
-).replace("\"", "")
+).replace("\\", "\\\\").replace("\"", "")
+
+val spotifyClientId = (
+    localProperties.getProperty("SPOTIFY_CLIENT_ID")
+        ?: System.getenv("SPOTIFY_CLIENT_ID")
+        ?: ""
+).replace("\\", "\\\\").replace("\"", "")
 
 android {
     namespace = "com.jarvis.assistant"
@@ -27,8 +33,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "2.2.0"
 
         buildConfigField(
             "String",
@@ -40,6 +46,18 @@ android {
             "String",
             "GEMINI_MODEL",
             "\"gemini-3.8-flash\""
+        )
+
+        buildConfigField(
+            "String",
+            "SPOTIFY_CLIENT_ID",
+            "\"$spotifyClientId\""
+        )
+
+        buildConfigField(
+            "String",
+            "SPOTIFY_REDIRECT_URI",
+            "\"jarvis-spotify://callback\""
         )
     }
 
@@ -72,6 +90,10 @@ android {
         compose = true
         buildConfig = true
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -100,6 +122,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
+    implementation("androidx.browser:browser:1.8.0")
+
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     implementation(
@@ -113,6 +137,10 @@ dependencies {
     implementation(
         "androidx.security:security-crypto:1.1.0-alpha06"
     )
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
